@@ -6,15 +6,25 @@
 declare(strict_types=1);
 
 $root = dirname(__DIR__, 2);
-$artifacts = glob($root . '/artifacts/ys-cart-newebpay-*.zip') ?: [];
 
-if (!$artifacts) {
-    echo "v112_release_package_contract skipped: no release zip built yet" . PHP_EOL;
+// 🔴 驗「本版要出貨的那一包」，不是「排序後的第一個」。
+//
+// 原本是 glob 全部 artifacts 後 `rsort` 取第一個。rsort 是**字串**排序：
+// '1.0.9' > '1.0.12'（比的是 '9' 和 '1'），所以打包新版之後這個閘門會繼續驗
+// 那個舊 zip 然後放行——真正要出貨的那一包從來沒被驗到，而且它是綠的。
+$main = (string) file_get_contents($root . '/ys-cart-newebpay.php');
+preg_match('/^[ \t]*\*[ \t]*Version:[ \t]*([^\r\n]+)/m', $main, $header);
+$version = trim((string) ($header[1] ?? ''));
+if ('' === $version) {
+    fwrite(STDERR, 'cannot read the plugin version from ys-cart-newebpay.php' . PHP_EOL);
+    exit(1);
+}
+$zipPath = $root . '/artifacts/ys-cart-newebpay-' . $version . '.zip';
+
+if (!is_file($zipPath)) {
+    echo "v112_release_package_contract skipped: no release zip built for {$version} yet" . PHP_EOL;
     exit(0);
 }
-
-rsort($artifacts);
-$zipPath = $artifacts[0];
 
 if (!class_exists('ZipArchive')) {
     fwrite(STDERR, "ZipArchive extension is required to inspect {$zipPath}" . PHP_EOL);

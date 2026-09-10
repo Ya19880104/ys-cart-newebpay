@@ -33,15 +33,20 @@ $excludeDirs = [
     'bin',
     'node_modules',
     'tests',
+    // 🔴 內部設計文件（plans／specs）不出貨給用戶。這一層原本沒排除，
+    // 而上一個實際發布的 zip 裡也沒有它們——代表那一版根本不是用這支腳本
+    // 打的。腳本與實際發布分岔的時候，分岔本身不會有人發現。
+    'superpowers',
 ];
 
 $excludeFiles = [
     '.gitignore',
     'composer.json',
     'composer.lock',
-    'CHANGELOG.md',
     'phpunit.xml',
 ];
+// CHANGELOG.md 是給用戶看的（WP 後台外掛詳情會顯示），上一個實際發布的 zip
+// 也帶著它。原本被排除是腳本自己的規則，不是發布慣例。
 
 $zip = new ZipArchive();
 if (true !== $zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE)) {
