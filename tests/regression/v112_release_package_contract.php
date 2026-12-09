@@ -44,6 +44,7 @@ for ($i = 0; $i < $zip->numFiles; $i++) {
 $zip->close();
 
 $mustHave = [
+    'ys-cart-newebpay/templates/admin/gateways/newebpay-settings-kh.php',
     'ys-cart-newebpay/ys-cart-newebpay.php',
     'ys-cart-newebpay/manifest.php',
     'ys-cart-newebpay/vendor/autoload.php',

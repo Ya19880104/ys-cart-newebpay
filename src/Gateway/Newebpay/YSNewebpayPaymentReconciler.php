@@ -8,6 +8,10 @@ use YangSheep\Ecommerce\Services\Payment\YSPaymentReconcilerInterface;
 
 defined( 'ABSPATH' ) || exit;
 
+if ( ! class_exists( YSNewebpayPaymentAttempt::class, false ) ) {
+	require_once __DIR__ . '/YSNewebpayPaymentAttempt.php';
+}
+
 final class YSNewebpayPaymentReconciler implements YSPaymentReconcilerInterface {
 	private YSNewebpayClient $client;
 
@@ -16,19 +20,21 @@ final class YSNewebpayPaymentReconciler implements YSPaymentReconcilerInterface 
 	}
 
 	public function supports( object $order ): bool {
-		$detail = $this->payment_detail( $order );
-		$gateway_id = (string) ( $order->gateway_id ?? $order->payment_method ?? '' );
+		// 只認目前金流是藍新的單；重付到別家後留下的藍新殘留鍵不算。
+		$gateway_id = (string) ( $order->gateway_id ?? '' );
+		if ( '' === $gateway_id ) {
+			$gateway_id = (string) ( $order->payment_method ?? '' );
+		}
 
-		return 'newebpay' === (string) ( $detail['payment_provider'] ?? '' )
-			|| '' !== (string) ( $detail['newebpay_merchant_order_no'] ?? '' )
-			|| str_starts_with( $gateway_id, 'ys_ec_newebpay_' );
+		return str_starts_with( $gateway_id, 'ys_ec_newebpay_' );
 	}
 
 	public function reconcile( object $order ): YSPaymentReconcileResult {
 		$detail = $this->payment_detail( $order );
-		$merchant_order_no = (string) ( $detail['newebpay_merchant_order_no'] ?? $detail['mer_trade_no'] ?? '' );
+		// 只查目前付款嘗試綁定的號碼；舊嘗試的號碼不查。
+		$merchant_order_no = YSNewebpayPaymentAttempt::current_number( (int) ( $order->id ?? 0 ), $order, $detail );
 		if ( '' === $merchant_order_no ) {
-			return YSPaymentReconcileResult::unsupported( 'NewebPay merchant order number is missing.' );
+			return YSPaymentReconcileResult::unsupported( 'NewebPay merchant order number for the current payment attempt is missing.' );
 		}
 
 		$amount = max( 1, (int) round( (float) ( $order->total ?? 0 ) ) );
@@ -40,7 +46,8 @@ final class YSNewebpayPaymentReconciler implements YSPaymentReconcilerInterface 
 
 		$payment_detail = $this->detail_from_query( $data, (string) ( $order->gateway_id ?? '' ) );
 		$status         = strtoupper( (string) ( $data['Status'] ?? '' ) );
-		$trade_status   = YSNewebpayClient::extract_result_value( $data, 'TradeStatus', $status );
+		// 查詢成功只表示有結果；缺交易狀態時維持待核。
+		$trade_status   = YSNewebpayClient::extract_result_value( $data, 'TradeStatus' );
 
 		if ( 'SUCCESS' === $status && in_array( (string) $trade_status, [ '1', 'SUCCESS', 'PAID' ], true ) ) {
 			return YSPaymentReconcileResult::paid( $payment_detail, 'NewebPay query confirmed payment.', $data );

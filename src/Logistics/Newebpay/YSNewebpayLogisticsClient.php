@@ -186,13 +186,29 @@ final class YSNewebpayLogisticsClient {
 
 	/**
 	 * @param array<string,mixed> $params
+	 * @param bool|null           $signature_verified 回填外層 HashData 的驗章結果（true＝簽章正確，之後解密失敗也算已驗章）。
+	 * @param bool|null           $verification_valid 給新入站契約的三態結果，null 表示未能驗章。
 	 * @return array<string,mixed>|null
 	 */
-	public function verify_and_decode_callback( array $params ): ?array {
-		$encrypt_data = (string) ( $params['EncryptData_'] ?? $params['EncryptData'] ?? '' );
-		$hash_data    = (string) ( $params['HashData_'] ?? $params['HashData'] ?? '' );
+	public function verify_and_decode_callback( array $params, ?bool &$signature_verified = null, ?bool &$verification_valid = null ): ?array {
+		$encrypt_data = $params['EncryptData_'] ?? $params['EncryptData'] ?? '';
+		$hash_data    = $params['HashData_'] ?? $params['HashData'] ?? '';
 
-		if ( ! $this->verify_hash_data( $encrypt_data, $hash_data ) ) {
+		// REST 欄位可能是陣列；先拒絕非字串，避免轉型警告越過失驗計次出口。
+		$signature_verified = false;
+		$verification_valid = false;
+		if ( ! is_string( $encrypt_data ) || ! is_string( $hash_data ) || '' === $encrypt_data
+			|| 1 !== preg_match( '/\A[0-9a-f]{64}\z/i', trim( $hash_data ) ) ) {
+			return null;
+		}
+		if ( '' === $this->hash_key || '' === $this->hash_iv ) {
+			$verification_valid = null;
+			return null;
+		}
+
+		$signature_verified = $this->verify_hash_data( $encrypt_data, $hash_data );
+		$verification_valid = $signature_verified;
+		if ( ! $signature_verified ) {
 			return null;
 		}
 

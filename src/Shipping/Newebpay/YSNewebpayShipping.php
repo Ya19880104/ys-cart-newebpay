@@ -103,7 +103,7 @@ abstract class YSNewebpayShipping implements YSShippingInterface {
 				'type'    => 'number',
 				'label'   => '免運門檻',
 				'default' => '0',
-				'desc'    => '0 表示不啟用免運。',
+				'desc'    => '以折扣前商品小計計算；0 表示不啟用免運。',
 			],
 			'max_amount'     => [
 				'type'    => 'number',
@@ -173,28 +173,71 @@ abstract class YSNewebpayShipping implements YSShippingInterface {
 	}
 
 	/**
+	 * 免運門檻與最高金額共用的商品小計。
+	 *
+	 * 口徑和 YS CART 核心 PayUni 物流的 calculate_subtotal() 一致：每列先讀 line_total（整列小計，
+	 * 折扣前），沒有或不是數字時才退回單價乘數量。核心結帳收費與物流卡試算交進來的是只有 line_total
+	 * 的合成列（[ [ 'line_total' => 小計 ] ]），只讀 price×quantity 會讓小計恆為 0、免運門檻永遠不成立。
+	 * 單價接受 price 或 unit_price，數量接受 quantity 或 qty，對應購物車 { price, qty } 與
+	 * 結帳 { unit_price, quantity, line_total } 兩種列。
+	 *
 	 * @param array<int|string,array<string,mixed>|object> $cart_items
 	 */
 	protected function calculate_subtotal( array $cart_items ): float {
 		$subtotal = 0.0;
 		foreach ( $cart_items as $item ) {
-			$price    = is_array( $item ) ? (float) ( $item['price'] ?? 0 ) : (float) ( $item->price ?? 0 );
-			$quantity = is_array( $item ) ? (int) ( $item['quantity'] ?? 1 ) : (int) ( $item->quantity ?? 1 );
-			$subtotal += $price * max( 1, $quantity );
+			$line_total = self::cart_item_field( $item, 'line_total' );
+			if ( is_numeric( $line_total ) ) {
+				$subtotal += (float) $line_total;
+				continue;
+			}
+
+			$price     = (float) ( self::cart_item_field( $item, 'price' ) ?? self::cart_item_field( $item, 'unit_price' ) ?? 0 );
+			$subtotal += $price * self::cart_item_quantity( $item );
 		}
 
 		return $subtotal;
 	}
 
 	/**
+	 * 購物車列的件數：先讀 quantity，沒有再讀 qty，都沒有算 1，至少算 1。
+	 *
+	 * 鍵的先後和核心 PayUni 物流一致。購物車 session 列只有 qty，結帳明細列只有 quantity，
+	 * 訂閱報價列兩個都有且同值。下限 1 和核心結帳明細列的 max( 1, … ) 一致。
+	 */
+	private static function cart_item_quantity( mixed $item ): int {
+		return max( 1, (int) ( self::cart_item_field( $item, 'quantity' ) ?? self::cart_item_field( $item, 'qty' ) ?? 1 ) );
+	}
+
+	/**
+	 * 讀購物車列的欄位。列可以是陣列或物件，沒有這個欄位時回 null。
+	 */
+	private static function cart_item_field( mixed $item, string $key ): mixed {
+		if ( is_array( $item ) ) {
+			return $item[ $key ] ?? null;
+		}
+
+		if ( is_object( $item ) ) {
+			return $item->{$key} ?? null;
+		}
+
+		return null;
+	}
+
+	/**
+	 * 最高重量用的購物車總重（公斤）。
+	 *
+	 * 口徑和 YS CART 核心 PayUni 物流的 calculate_total_weight() 一致：每列單件重量 weight 乘件數。
+	 * 核心可用性檢查交進來的購物車 session 列是 { price, qty }，重量由核心依商品補成單件重量；
+	 * 只讀 quantity 會把每列當 1 件，總重少算，過重的購物車仍會看到這個物流。重量缺值照 0 算，不另外猜。
+	 *
 	 * @param array<int|string,array<string,mixed>|object> $cart_items
 	 */
 	protected function calculate_total_weight( array $cart_items ): float {
 		$total = 0.0;
 		foreach ( $cart_items as $item ) {
-			$weight   = is_array( $item ) ? (float) ( $item['weight'] ?? 0 ) : (float) ( $item->weight ?? 0 );
-			$quantity = is_array( $item ) ? (int) ( $item['quantity'] ?? 1 ) : (int) ( $item->quantity ?? 1 );
-			$total += $weight * max( 1, $quantity );
+			$weight = (float) ( self::cart_item_field( $item, 'weight' ) ?? 0 );
+			$total += $weight * self::cart_item_quantity( $item );
 		}
 
 		return $total;

@@ -13,7 +13,8 @@ function v108_read(string $relative): string {
         fwrite(STDERR, "Missing required file: {$relative}\n");
         exit(1);
     }
-    return (string) file_get_contents($path);
+    // 統一來源的換行，讓擷取方法的比對在兩種匯出都能成立。
+    return str_replace("\r\n", "\n", (string) file_get_contents($path));
 }
 
 function v108_check(string $label, bool $ok): void {
@@ -42,11 +43,18 @@ v108_check(
         && str_contains($plugin, '$registry->register( new YSNewebpayPaymentReconciler( $client ) );')
 );
 
+// 移植 7b19fc1：對帳器只看憑證，不看三層開關（方式關掉後舊單仍要能補查）。
+preg_match('/public function register_payment_reconcilers\(.*?\n\t}\n/s', $plugin, $v108_register);
+$v108_register = (string) ($v108_register[0] ?? '');
 v108_check(
-    'Reconciler registration is gated by enabled payment methods and configured client',
-    str_contains($plugin, 'has_enabled_payment_methods()')
-        && str_contains($plugin, '$client->is_configured()')
-        && str_contains($plugin, "interface_exists( '\\YangSheep\\Ecommerce\\Services\\Payment\\YSPaymentReconcilerInterface' )")
+    'Reconciler registration is gated by configured client only, not by provider, capability or method switches',
+    '' !== $v108_register
+        && str_contains($v108_register, '$client->is_configured()')
+        && str_contains($v108_register, "interface_exists( '\\YangSheep\\Ecommerce\\Services\\Payment\\YSPaymentReconcilerInterface' )")
+        && ! str_contains($v108_register, 'has_enabled_payment_methods')
+        && ! str_contains($v108_register, 'is_payment_enabled')
+        && ! str_contains($v108_register, 'is_method_enabled')
+        && ! str_contains($v108_register, 'is_provider_enabled')
 );
 
 v108_check(
@@ -70,11 +78,13 @@ v108_check(
         && str_contains($reconciler, 'YSPaymentReconcileResult::hold')
 );
 
+// 1.0.14（D5 M6）：只認目前金流是藍新的單，只查目前付款嘗試綁定的號碼；殘留鍵不再算數。
 v108_check(
-    'Reconciler recognizes only NewebPay-owned orders',
-    str_contains($reconciler, "payment_provider'] ?? ''")
-        && str_contains($reconciler, 'newebpay_merchant_order_no')
-        && str_contains($reconciler, "str_starts_with( \$gateway_id, 'ys_ec_newebpay_' )")
+    'Reconciler recognizes only orders whose current gateway is NewebPay and queries only the current attempt number',
+    str_contains($reconciler, "str_starts_with( \$gateway_id, 'ys_ec_newebpay_' )")
+        && str_contains($reconciler, 'YSNewebpayPaymentAttempt::current_number(')
+        && !str_contains($reconciler, "payment_provider'] ?? ''")
+        && !str_contains($reconciler, "\$detail['newebpay_merchant_order_no'] ??")
 );
 
 preg_match('/Version:\s*([0-9.]+)/', $main, $version_match);

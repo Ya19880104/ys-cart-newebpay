@@ -2,6 +2,11 @@
 
 Standalone NewebPay provider plugin for YS CART.
 
+Current version: **1.1.0**. Bundled YS Plugin Hub Client: **2.0.7**.
+
+> **多站共用同一組藍新商店代號時，請為每站設定不同的訂單編號前綴。**
+> 本版還沒有這個設定：送給藍新的商店訂單編號固定是 `YS{訂單ID}T{秒}`，不含站別。兩站同一個訂單 ID 在同一秒產生付款表單時，號碼會相同，本外掛分不出收到的付款結果屬於哪一站，可能把另一站的付款入帳到本站的同號訂單（付款金額和本站訂單金額不同時，YS CART 不入帳，在該訂單記一筆訂單事件並寫入 CRITICAL 錯誤記錄，需人工核對）。在有這個設定之前，請每站使用各自的藍新商店代號。
+
 ## Features
 
 - NewebPay MPG form-post checkout using AES-256-CBC (`EncryptType=0`).
@@ -9,7 +14,7 @@ Standalone NewebPay provider plugin for YS CART.
 - NotifyURL and ReturnURL handlers using YS CART payment lifecycle service.
 - PayUni-style YS CART admin settings with API, payment, logistics, installment, callback, and log tabs.
 - NewebPay query API wrapper.
-- Credit-card close/refund and e-wallet refund wrappers.
+- Credit-card close/refund, cancel-authorization, and e-wallet refund wrappers. Credit-card refunds query the trade's `CloseStatus` first: an uncaptured full refund is sent as a cancel-authorization, and a refund is sent only when `CloseStatus` is 3.
 - NewebPay official logistics API integration:
   - Store map (`storeMap`) for 7-ELEVEN, FamilyMart, HiLife, and OK mart.
   - Shipment create, shipment number lookup, print label, query, modify, trace, and status notify handlers.
@@ -20,9 +25,49 @@ Standalone NewebPay provider plugin for YS CART.
 
 ## Requirements
 
-- WordPress with YS CART active.
-- PHP 8.1 or later.
+- WordPress with YS CART 3.0.2 or later active (see Compatibility).
+- PHP 8.2 or later.
 - NewebPay MerchantID, HashKey, and HashIV.
+
+## Compatibility（相容性）
+
+最低 YS CART 版本是 **3.0.2**（只定義在 `YSNewebpayPaymentAttempt::REQUIRES_CORE`）。
+外掛主檔只有 `Requires Plugins: ys-cart`，WordPress 不會替你擋版本，請**先把 YS CART 更新到 3.0.2 以上，再更新本外掛**。
+
+YS CART 低於 3.0.2、或缺下表標「決定下限」的介面時，外掛在執行期擋下：
+
+- 藍新付款方式不顯示（`is_available()` 回 false），也不產生付款表單（`process_payment()` 回「藍新金流需要 YS CART 3.0.2 以上版本」並記 error log）。
+- 藍新物流不向藍新建單：`preflight()` 擲例外，YS CART 判為送出前拒絕、沒有對外請求；`create_order()` 再守一次，回明確失敗（`provider_failed`）。
+- 藍新物流的貨態通知缺 `label_callback_authority()` 時回 200、不寫任何資料，只記 error log。
+- 後台顯示管理員通知（付款與物流）。
+- 藍新物流方式本身仍會註冊、結帳頁仍選得到；在舊版 YS CART 上選了藍新物流的訂單，建單會被擋下，要另外安排出貨。
+- 已經在付款途中的訂單，付款回呼、對帳與退款照常處理。
+
+### 最低版本的依據
+
+YS CART 各 tag 以 `git grep` 核對（「有」＝該 tag 的原始碼裡有這個介面或呼叫形狀）：
+
+| 外掛用到的 YS CART 介面 | v2.69.14 | v3.0.0 | v3.0.1 | v3.0.2 | 用途 |
+|---|---|---|---|---|---|
+| lifecycle 三入口的付款嘗試守衛參數、filter `ys_ec_repay_attempt_history_keys` | 有 | 有 | 有 | 有 | 付款嘗試綁定 |
+| 建單帶授權的 `merchant_trade_no`、`preflight()`、`with_order_serialization()`、`advance_from_carrier_status()` | 有 | 有 | 有 | 有 | 藍新物流 |
+| 以 context 陣列呼叫 `cancel_order()`（`YSShippingHandler.php`：v2.69.14～v3.0.1 :2631、v3.0.2 :3061） | 有 | 有 | 有 | 有 | 藍新物流取消；**不是**下限依據 |
+| `YSOrderStatusSets::is_paid()`（v3.0.2 `src/Services/Order/YSOrderStatusSets.php` :59） | 無 | 無 | 無 | 有 | 舊付款嘗試的遲到付款帳本判斷是否重複付款（`YSNewebpayPaymentAttempt::record_late_settlement()`）與 `core_ready()`；**決定下限** |
+| `YSShippingDispatchAuthority::label_callback_authority()`（v3.0.2 :2855） | 無 | 無 | 無 | 有 | 藍新物流貨態通知只套到現行標籤；**決定下限** |
+| `YSEmailManager::send_payment_settlement_admin_notice()` 與範本 `admin_payment_settlement_unresolved`（v3.0.2 `src/Email/YSEmailManager.php` :2215） | 有 | 有 | 有 | 有 | 舊付款嘗試與不認得號碼的已付款要寄店家通知信（`YSNewebpayStoreNotice`）；呼叫前檢查類別與方法，沒有時退回 wp_mail 寄純文字信；**不是**下限依據 |
+
+依上表：
+
+- 以 context 陣列呼叫 `cancel_order()` 在 v2.69.14 就有，不決定下限。
+- 付款與物流兩側都需要 3.0.2：付款這一側的遲到付款帳本要用 `YSOrderStatusSets::is_paid()`，物流這一側的貨態通知要用 `label_callback_authority()`，兩者都只在 3.0.2 才有。
+- YS CART 低於 3.0.2 的站若先更新了本外掛，遲到付款帳本在呼叫 `is_paid()` 前會先檢查類別與方法是否存在，沒有就當作不是重複付款，帳本、訂單事件與 error log 照常寫入。
+
+下列 YS CART 介面有就用、沒有就走退路，都不影響最低版本 3.0.2：
+
+- `YSInboundPermission::check_failed_verification()`：v3.0.2 有（`src/Security/YSInboundPermission.php` :96）。沒有時，付款導回、物流貨態通知與選店回呼維持驗章前計數；付款通知由外掛自己檢查，只計驗章失敗。
+- `YSShippingPipelineService::recover_pending_hook()`：v3.0.2 有（`src/Services/Shipping/YSShippingPipelineService.php` :591）。沒有時，物流 hook 發布回 false 就不寫處理標記，回 500 讓藍新重送。
+- `YSProviderLifecycleState::set_provider_methods_enabled()`、`YSInboundPermission::record_verification_outcome()`、`YSOrder::find_checked()`：v3.0.2 沒有。有就用；沒有時，第一個改用 `update_methods_state()` 寫入後讀回確認，第二個照上面的驗章計數規則，第三個改用外掛自己的查單判讀。
+- `YSProviderLifecycleState::set_provider_enabled()`：v3.0.2 有（`src/Core/Provider/YSProviderLifecycleState.php` :56），回 void，外掛寫入後讀回核對；回 bool 的版本直接用回傳值。
 
 ## Installation
 

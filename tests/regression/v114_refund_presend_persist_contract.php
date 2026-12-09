@@ -1,6 +1,6 @@
 <?php
 /**
- * Contract regression: 退款 pre-send durable attempt（CODEX 終審 R6-F3）。
+ * Contract regression: 退款 pre-send durable attempt。
  *
  * 保證 YSNewebpayGatewayBase::process_refund：
  *   (1) 送出之前先落盤 submitting entry，且寫入失敗（YSOrder::update 回 false）
@@ -101,7 +101,7 @@ $assert(
 	'(5) 藍新已受理＋紀錄寫失敗 → success=true＋警示訊息'
 );
 
-// ── R7-F1：typed outcome（indeterminate vs rejected_terminal）──
+// ── typed outcome（indeterminate vs rejected_terminal）──
 $client_src = str_replace( "\r\n", "\n", (string) file_get_contents( $base . '/src/Gateway/Newebpay/YSNewebpayClient.php' ) );
 $assert(
 	substr_count( $client_src, "'indeterminate' => true" ) >= 2
@@ -118,12 +118,12 @@ $assert(
 	'(8) gateway 失敗回 typed outcome（indeterminate 凍結／rejected_terminal 可重試）'
 );
 
-// (9) R8-F1：2xx 但不符成功 envelope（缺 Status）→ indeterminate，不得當 terminal
+// (9) 2xx 但不符成功 envelope（缺 Status）→ indeterminate，不得當 terminal
 //     解凍後重送（重複退款）。
 $assert(
 	str_contains( $client_src, "! isset( \$data['Status'] )" )
 	&& str_contains( $client_src, '藍新回應缺少 Status 業務碼' ),
-	'(9) R8-F1：HTTP 2xx 但缺 Status 業務碼 → indeterminate（非 terminal）'
+	'(9) HTTP 2xx 但缺 Status 業務碼 → indeterminate（非 terminal）'
 );
 
 echo "\nnewebpay refund pre-send persist contract: {$pass} PASS / {$fail} FAIL\n";

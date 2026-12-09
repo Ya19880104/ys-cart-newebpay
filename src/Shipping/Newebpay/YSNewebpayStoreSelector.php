@@ -4,12 +4,15 @@ namespace YangSheep\YSCartNewebpay\Shipping\Newebpay;
 
 use YangSheep\Ecommerce\Utils\YSLogger;
 use YangSheep\Ecommerce\Services\Setup\YSPageResolver;
+use YangSheep\YSCartNewebpay\Api\YSNewebpayInboundPolicy;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpaySettings;
 use YangSheep\YSCartNewebpay\Logistics\Newebpay\YSNewebpayLogisticsClient;
 
 defined( 'ABSPATH' ) || exit;
 
 final class YSNewebpayStoreSelector {
+	/** 選店回呼的入站額度（Plugin::store_callback_permission() 與驗章失敗計數共用）。 */
+	public const INBOUND_RATE = [ 300, 60 ];
 	private const METHOD_MAP = [
 		'ys_ec_newebpay_ship_711_c2c'    => [ 'C2C', '1' ],
 		'ys_ec_newebpay_ship_family_c2c' => [ 'C2C', '2' ],
@@ -73,11 +76,18 @@ final class YSNewebpayStoreSelector {
 		return $form;
 	}
 
-	public static function handle_store_callback( \WP_REST_Request $request ): void {
-		$params = $request->get_params();
-		$client = new YSNewebpayLogisticsClient();
-		$data   = $client->verify_and_decode_callback( $params );
-
+	public static function handle_store_callback( \WP_REST_Request $request ): \WP_Error {
+		$params             = $request->get_params();
+		$client             = new YSNewebpayLogisticsClient();
+		$signature_verified = false;
+		$verification_valid = false;
+		$data = $client->verify_and_decode_callback( $params, $signature_verified, $verification_valid );
+		$rate_error = YSNewebpayInboundPolicy::report(
+			$request, 'newebpay_store_callback', self::INBOUND_RATE, $signature_verified ? true : $verification_valid
+		);
+		if ( null !== $rate_error ) {
+			return $rate_error;
+		}
 		if ( null === $data ) {
 			YSLogger::error( 'newebpay_store', 'Store callback verification failed.' );
 			wp_die( 'Invalid store callback.', 'NewebPay Store Callback', [ 'response' => 400 ] );

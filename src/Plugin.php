@@ -10,6 +10,7 @@ use YangSheep\Ecommerce\Security\YSInboundPermission;
 use YangSheep\Ecommerce\Shipping\YSShippingRegistry;
 use YangSheep\YSCartNewebpay\Api\Admin\YSNewebpayTestConnectionController;
 use YangSheep\YSCartNewebpay\Api\YSNewebpayCallbackController;
+use YangSheep\YSCartNewebpay\Api\YSNewebpayInboundPolicy;
 use YangSheep\YSCartNewebpay\Api\YSNewebpayShippingNotifyController;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayApplePayGateway;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayAtmGateway;
@@ -18,8 +19,10 @@ use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayCreditGateway;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayCvsGateway;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayInstallmentGateway;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayLinePayGateway;
+use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayPaymentAttempt;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayPaymentReconciler;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpaySettings;
+use YangSheep\YSCartNewebpay\Logistics\Newebpay\YSNewebpayLogisticsClient;
 use YangSheep\YSCartNewebpay\Services\Shipping\Adapters\YSNewebpayAdapter;
 use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayShipping;
 use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayShipping711B2C;
@@ -34,16 +37,6 @@ defined( 'ABSPATH' ) || exit;
 
 final class Plugin {
 	private static ?self $instance = null;
-
-	private const REGISTERED_GATEWAY_IDS = [
-		'ys_ec_newebpay_credit',
-		'ys_ec_newebpay_installment',
-		'ys_ec_newebpay_atm',
-		'ys_ec_newebpay_cvs',
-		'ys_ec_newebpay_barcode',
-		'ys_ec_newebpay_linepay',
-		'ys_ec_newebpay_applepay',
-	];
 
 	private const REGISTERED_SHIPPING_IDS = [
 		'ys_ec_newebpay_ship_711_c2c',
@@ -75,6 +68,8 @@ final class Plugin {
 		add_filter( 'ys_ec_shipping_requester', [ $this, 'register_shipping_requester' ], 10, 2 );
 		add_filter( 'ys_ec_shipping_carrier_adapter', [ $this, 'register_carrier_adapter' ], 10, 2 );
 		add_filter( 'ys_ec_shipping_provider_labels', [ $this, 'register_shipping_provider_label' ] );
+		// 重付時把上一次藍新付款嘗試的鍵歸檔進 Core 的付款嘗試歷史（只在前一次是藍新時貢獻）。
+		add_filter( 'ys_ec_repay_attempt_history_keys', [ YSNewebpayPaymentAttempt::class, 'contribute_history_keys' ], 10, 4 );
 	}
 
 	/**
@@ -122,9 +117,14 @@ final class Plugin {
 		}
 	}
 
+	/**
+	 * 付款對帳器只看外掛已載入、憑證已設定，不看供應商、能力、方式三層開關。
+	 *
+	 * 三層開關只決定還開不開放新結帳；關掉之後，已下單、還沒付款的藍新單仍要在逾時取消前向藍新補查。
+	 * 憑證沒設時查不了藍新，不註冊，核心照「沒有對帳器」處理，不會顯示成會自動確認。
+	 */
 	public function register_payment_reconcilers( $registry ): void {
-		if ( ! $this->has_enabled_payment_methods()
-			|| ! is_object( $registry )
+		if ( ! is_object( $registry )
 			|| ! method_exists( $registry, 'register' )
 			|| ! interface_exists( '\YangSheep\Ecommerce\Services\Payment\YSPaymentReconcilerInterface' ) ) {
 			return;
@@ -169,9 +169,9 @@ final class Plugin {
 	}
 
 	public function register_storefront_routes( string $namespace = '' ): void {
-		if ( $this->has_enabled_payment_methods() ) {
-			YSNewebpayCallbackController::register_routes();
-		}
+		// 付款通知與導回路由不綁三層開關：方式關掉後，已下單的藍新單仍要收得到入帳通知。
+		// 憑證沒設時路由照樣在，由 handler 在驗章、找單之前回 503（可重試），不會拿空金鑰驗章。
+		YSNewebpayCallbackController::register_routes();
 
 		if ( ! $this->has_enabled_shipping_methods() ) {
 			return;
@@ -189,6 +189,9 @@ final class Plugin {
 	}
 
 	public function register_public_routes(): void {
+		// 物流方式停用或憑證不齊時仍保留貨態通知路由；驗章與回應沿用 handler 的既有出口。
+		YSNewebpayShippingNotifyController::register_routes();
+
 		if ( ! $this->has_enabled_shipping_methods() ) {
 			return;
 		}
@@ -202,8 +205,6 @@ final class Plugin {
 				'permission_callback' => [ self::class, 'store_callback_permission' ],
 			]
 		);
-
-		YSNewebpayShippingNotifyController::register_routes();
 	}
 
 	public static function store_callback_permission( \WP_REST_Request $request ) {
@@ -211,12 +212,12 @@ final class Plugin {
 			return true;
 		}
 
-		$callback = YSInboundPermission::build( 'newebpay_store_callback', [
+		$callback = YSInboundPermission::build( 'newebpay_store_callback', YSNewebpayInboundPolicy::permission_options( [
 			'body_max_bytes' => 65536,
-			'rate_limit'     => [ 300, 60 ],
+			'rate_limit'     => YSNewebpayStoreSelector::INBOUND_RATE,
 			'allowed_types'  => [ 'application/x-www-form-urlencoded' ],
 			'verify_ip'      => false,
-		] );
+		] ) );
 		return $callback( $request );
 	}
 
@@ -290,10 +291,7 @@ final class Plugin {
 			return $adapter;
 		}
 
-		if ( ! $this->has_enabled_shipping_methods() ) {
-			return $adapter;
-		}
-
+		// 核心以藍新的貨態對照推進既有訂單；新出貨方式仍由物流註冊控制。
 		if ( 'newebpay' === $provider_key ) {
 			return new YSNewebpayAdapter();
 		}
@@ -337,20 +335,6 @@ final class Plugin {
 		}
 
 		return $this->is_provider_enabled();
-	}
-
-	private function has_enabled_payment_methods(): bool {
-		if ( ! $this->is_payment_enabled() ) {
-			return false;
-		}
-
-		foreach ( self::REGISTERED_GATEWAY_IDS as $method_id ) {
-			if ( $this->is_method_enabled( 'payment', $method_id ) ) {
-				return true;
-			}
-		}
-
-		return false;
 	}
 
 	private function has_enabled_shipping_methods(): bool {

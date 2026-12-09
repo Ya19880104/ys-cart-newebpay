@@ -14,6 +14,8 @@ final class YSNewebpayClient {
 	private const QUERY_PROD_URL         = 'https://core.newebpay.com/API/QueryTradeInfo';
 	private const CREDIT_CLOSE_TEST_URL  = 'https://ccore.newebpay.com/API/CreditCard/Close';
 	private const CREDIT_CLOSE_PROD_URL  = 'https://core.newebpay.com/API/CreditCard/Close';
+	private const CREDIT_CANCEL_TEST_URL = 'https://ccore.newebpay.com/API/CreditCard/Cancel';
+	private const CREDIT_CANCEL_PROD_URL = 'https://core.newebpay.com/API/CreditCard/Cancel';
 	private const EWALLET_REFUND_TEST_URL = 'https://ccore.newebpay.com/API/EWallet/Refund';
 	private const EWALLET_REFUND_PROD_URL = 'https://core.newebpay.com/API/EWallet/Refund';
 
@@ -153,13 +155,19 @@ final class YSNewebpayClient {
 
 	/**
 	 * @param array<string,mixed> $params
+	 * @param bool|null           $signature_verified 回填外層 TradeSha 的驗章結果（true＝簽章正確，之後解密或解析失敗也算已驗章）。
 	 * @return array<string,mixed>|null
 	 */
-	public function verify_and_decode_callback( array $params ): ?array {
-		$trade_info = (string) ( $params['TradeInfo'] ?? '' );
-		$trade_sha  = (string) ( $params['TradeSha'] ?? '' );
+	public function verify_and_decode_callback( array $params, ?bool &$signature_verified = null ): ?array {
+		$trade_info = $params['TradeInfo'] ?? '';
+		$trade_sha  = $params['TradeSha'] ?? '';
+		if ( ! is_string( $trade_info ) || ! is_string( $trade_sha ) ) {
+			$signature_verified = false;
+			return null;
+		}
 
-		if ( ! $this->verify_trade_sha( $trade_info, $trade_sha ) ) {
+		$signature_verified = $this->verify_trade_sha( $trade_info, $trade_sha );
+		if ( ! $signature_verified ) {
 			return null;
 		}
 
@@ -233,9 +241,10 @@ final class YSNewebpayClient {
 	}
 
 	/**
+	 * @param int $timeout HTTP 逾時秒數。預設 30（對帳器沿用）；退款前查詢傳 10，見 YSNewebpayGatewayBase。
 	 * @return array{success:bool,data:array<string,mixed>|null,message:string}
 	 */
-	public function query_trade( string $merchant_order_no, int $amount ): array {
+	public function query_trade( string $merchant_order_no, int $amount, int $timeout = 30 ): array {
 		$params = [
 			'MerchantID'      => $this->merchant_id,
 			'Version'         => '1.3',
@@ -246,7 +255,7 @@ final class YSNewebpayClient {
 			'Amt'             => (string) $amount,
 		];
 
-		return $this->post_form( $this->get_query_url(), $params, 'query_trade' );
+		return $this->post_form( $this->get_query_url(), $params, 'query_trade', $timeout );
 	}
 
 	/**
@@ -267,6 +276,31 @@ final class YSNewebpayClient {
 			$this->test_mode ? self::CREDIT_CLOSE_TEST_URL : self::CREDIT_CLOSE_PROD_URL,
 			$data,
 			'refund_credit_card'
+		);
+	}
+
+	/**
+	 * 信用卡取消授權（CreditCard/Cancel，Version 1.0）。
+	 *
+	 * 只給「還沒請款、整筆退」用；呼叫端只在退款金額等於交易金額時呼叫，所以 Amt 就是授權金額。
+	 * 送法與回應判讀和退款相同（MerchantID_＋PostData_；連線失敗、HTTP 非 2xx、缺 Status＝結果不明）。
+	 *
+	 * @return array{success:bool,data:array<string,mixed>|null,message:string}
+	 */
+	public function cancel_credit_card( string $merchant_order_no, int $amount ): array {
+		$data = [
+			'RespondType'     => 'JSON',
+			'Version'         => '1.0',
+			'Amt'             => (string) $amount,
+			'MerchantOrderNo' => $merchant_order_no,
+			'IndexType'       => '1',
+			'TimeStamp'       => (string) time(),
+		];
+
+		return $this->post_encrypted_api(
+			$this->test_mode ? self::CREDIT_CANCEL_TEST_URL : self::CREDIT_CANCEL_PROD_URL,
+			$data,
+			'cancel_credit_card'
 		);
 	}
 
@@ -318,7 +352,7 @@ final class YSNewebpayClient {
 	 * @param array<string,mixed> $params
 	 * @return array{success:bool,data:array<string,mixed>|null,message:string}
 	 */
-	private function post_form( string $url, array $params, string $context ): array {
+	private function post_form( string $url, array $params, string $context, int $timeout = 30 ): array {
 		if ( ! $this->is_configured() ) {
 			return [
 				'success' => false,
@@ -330,7 +364,7 @@ final class YSNewebpayClient {
 		$response = wp_remote_post(
 			$url,
 			[
-				'timeout'     => 30,
+				'timeout'     => $timeout,
 				'redirection' => 0,
 				'sslverify'   => true,
 				'headers'     => [ 'Content-Type' => 'application/x-www-form-urlencoded' ],
@@ -341,7 +375,7 @@ final class YSNewebpayClient {
 		if ( is_wp_error( $response ) ) {
 			$this->last_http_status = 0;
 			YSLogger::error( 'newebpay', $context . ' HTTP error', [ 'message' => $response->get_error_message() ] );
-			// R7-F1：連線層失敗（timeout 等）＝結果不明——退款 caller 據此凍結而非重送。
+			// 連線層失敗（timeout 等）＝結果不明——退款 caller 據此凍結而非重送。
 			return [
 				'success'       => false,
 				'indeterminate' => true,
@@ -361,7 +395,7 @@ final class YSNewebpayClient {
 
 		$http_ok = ( $this->last_http_status >= 200 && $this->last_http_status < 300 );
 		if ( ! $http_ok ) {
-			// R7-F1：HTTP 非 2xx＝伺服器層不確定（server 可能已收並處理）→ indeterminate。
+			// HTTP 非 2xx＝伺服器層不確定（server 可能已收並處理）→ indeterminate。
 			return [
 				'success'       => false,
 				'indeterminate' => true,
@@ -370,9 +404,9 @@ final class YSNewebpayClient {
 			];
 		}
 
-		// R8-F1：2xx 但**不符成功 envelope**（body 無法解析成陣列／缺 Status 業務碼）＝
+		// 2xx 但**不符成功 envelope**（body 無法解析成陣列／缺 Status 業務碼）＝
 		// 無法判定藍新是否已處理 → indeterminate。舊版把「缺 Status」歸成 terminal，
-		// 會解除凍結、允許再次退款＝重複退款風險（CODEX 終審 R8-F1）。
+		// 會解除凍結、允許再次退款＝重複退款風險。
 		if ( ! is_array( $data ) || ! isset( $data['Status'] ) || '' === trim( (string) $data['Status'] ) ) {
 			YSLogger::error( 'newebpay', $context . ' 回應不符 envelope（缺 Status）', [
 				'http_status' => $this->last_http_status,
@@ -388,7 +422,7 @@ final class YSNewebpayClient {
 
 		$status = strtoupper( (string) $data['Status'] );
 		if ( 'SUCCESS' !== $status ) {
-			// R7-F1：HTTP 2xx 且 envelope 完整但業務碼非 SUCCESS＝provider 明確拒絕
+			// HTTP 2xx 且 envelope 完整但業務碼非 SUCCESS＝provider 明確拒絕
 			// （terminal，可安全重試）。
 			return [
 				'success'       => false,

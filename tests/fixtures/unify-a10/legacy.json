@@ -1,0 +1,433 @@
+{
+    "slug": "newebpay",
+    "parent": "b16b323a68996320b45f2ffbe793259b3bbf8ab4",
+    "page": "ys-provider-newebpay",
+    "source": "src/Gateway/Newebpay/YSNewebpaySettings.php",
+    "kh_template": "templates/admin/gateways/newebpay-settings-kh.php",
+    "legacy_template": "templates/admin/gateways/newebpay-settings.php",
+    "class": "YangSheep\\YSCartNewebpay\\Gateway\\Newebpay\\YSNewebpaySettings",
+    "nonce": "ys_ec_newebpay_save_settings",
+    "js_ids": [
+        "ys-newebpay-test-connection",
+        "ys-newebpay-test-result"
+    ],
+    "cases": [
+        {
+            "id": "api-empty",
+            "settings": {
+                "ys_ec_newebpay_enabled": "0",
+                "ys_ec_newebpay_test_mode": "0"
+            },
+            "get": {
+                "tab": "api"
+            },
+            "status": 200,
+            "sha256": "aea514d76883682dcfeac083e39744a7507591fe68ca42c152d9217443131c4b",
+            "output_bytes": 4472,
+            "output_crlf": 0,
+            "output_lf": 113
+        },
+        {
+            "id": "api-configured",
+            "settings": {
+                "ys_ec_newebpay_enabled": "1",
+                "ys_ec_newebpay_test_mode": "1",
+                "ys_ec_newebpay_credit_enabled": "1",
+                "ys_ec_newebpay_installment_enabled": "1",
+                "ys_ec_newebpay_atm_enabled": "1",
+                "ys_ec_newebpay_cvs_enabled": "1",
+                "ys_ec_newebpay_barcode_enabled": "1",
+                "ys_ec_newebpay_linepay_enabled": "1",
+                "ys_ec_newebpay_applepay_enabled": "1",
+                "ys_ec_newebpay_debug_enabled": "1",
+                "ys_ec_newebpay_merchant_id": "A10 <shop> & \"merchant\"",
+                "ys_ec_newebpay_hash_key": "A10-CIPHERTEXT-KEY",
+                "ys_ec_newebpay_hash_iv": "A10-CIPHERTEXT-IV",
+                "ys_ec_newebpay_inst_flag": "3,6,12",
+                "shipping_ys_ec_newebpay_ship_711_c2c_enabled": "0",
+                "shipping_ys_ec_newebpay_ship_family_c2c_enabled": "1",
+                "shipping_ys_ec_newebpay_ship_hilife_c2c_enabled": "0",
+                "shipping_ys_ec_newebpay_ship_ok_c2c_enabled": "1",
+                "shipping_ys_ec_newebpay_ship_711_b2c_enabled": "0"
+            },
+            "get": {
+                "tab": "api",
+                "saved": "1"
+            },
+            "status": 200,
+            "sha256": "148f04b19e48b9e91d75fa3692489ae17ca9a0262acca9b40600afed6de64de8",
+            "output_bytes": 4542,
+            "output_crlf": 0,
+            "output_lf": 113
+        },
+        {
+            "id": "payment-empty",
+            "settings": {
+                "ys_ec_newebpay_enabled": "0",
+                "ys_ec_newebpay_test_mode": "0"
+            },
+            "get": {
+                "tab": "payment"
+            },
+            "status": 200,
+            "sha256": "6071f8ca0f1d024f99fd70dfc5bd595e117cb8bca7834bd68dc836bcba452a71",
+            "output_bytes": 5345,
+            "output_crlf": 0,
+            "output_lf": 132
+        },
+        {
+            "id": "payment-configured",
+            "settings": {
+                "ys_ec_newebpay_enabled": "1",
+                "ys_ec_newebpay_test_mode": "1",
+                "ys_ec_newebpay_credit_enabled": "1",
+                "ys_ec_newebpay_installment_enabled": "1",
+                "ys_ec_newebpay_atm_enabled": "1",
+                "ys_ec_newebpay_cvs_enabled": "1",
+                "ys_ec_newebpay_barcode_enabled": "1",
+                "ys_ec_newebpay_linepay_enabled": "1",
+                "ys_ec_newebpay_applepay_enabled": "1",
+                "ys_ec_newebpay_debug_enabled": "1",
+                "ys_ec_newebpay_merchant_id": "A10 <shop> & \"merchant\"",
+                "ys_ec_newebpay_hash_key": "A10-CIPHERTEXT-KEY",
+                "ys_ec_newebpay_hash_iv": "A10-CIPHERTEXT-IV",
+                "ys_ec_newebpay_inst_flag": "3,6,12",
+                "shipping_ys_ec_newebpay_ship_711_c2c_enabled": "0",
+                "shipping_ys_ec_newebpay_ship_family_c2c_enabled": "1",
+                "shipping_ys_ec_newebpay_ship_hilife_c2c_enabled": "0",
+                "shipping_ys_ec_newebpay_ship_ok_c2c_enabled": "1",
+                "shipping_ys_ec_newebpay_ship_711_b2c_enabled": "0"
+            },
+            "get": {
+                "tab": "payment",
+                "saved": "1"
+            },
+            "status": 200,
+            "sha256": "94323da7aaff884a44d215d7187371b8b742300224677f62712e5756cd100359",
+            "output_bytes": 5390,
+            "output_crlf": 0,
+            "output_lf": 132
+        },
+        {
+            "id": "shipping-empty",
+            "settings": {
+                "ys_ec_newebpay_enabled": "0",
+                "ys_ec_newebpay_test_mode": "0"
+            },
+            "get": {
+                "tab": "shipping"
+            },
+            "status": 200,
+            "sha256": "68a866c350c477240356d0cad4954f82e63cedde479360e40a70a6bda9e923d1",
+            "output_bytes": 5343,
+            "output_crlf": 0,
+            "output_lf": 124
+        },
+        {
+            "id": "shipping-configured",
+            "settings": {
+                "ys_ec_newebpay_enabled": "1",
+                "ys_ec_newebpay_test_mode": "1",
+                "ys_ec_newebpay_credit_enabled": "1",
+                "ys_ec_newebpay_installment_enabled": "1",
+                "ys_ec_newebpay_atm_enabled": "1",
+                "ys_ec_newebpay_cvs_enabled": "1",
+                "ys_ec_newebpay_barcode_enabled": "1",
+                "ys_ec_newebpay_linepay_enabled": "1",
+                "ys_ec_newebpay_applepay_enabled": "1",
+                "ys_ec_newebpay_debug_enabled": "1",
+                "ys_ec_newebpay_merchant_id": "A10 <shop> & \"merchant\"",
+                "ys_ec_newebpay_hash_key": "A10-CIPHERTEXT-KEY",
+                "ys_ec_newebpay_hash_iv": "A10-CIPHERTEXT-IV",
+                "ys_ec_newebpay_inst_flag": "3,6,12",
+                "shipping_ys_ec_newebpay_ship_711_c2c_enabled": "0",
+                "shipping_ys_ec_newebpay_ship_family_c2c_enabled": "1",
+                "shipping_ys_ec_newebpay_ship_hilife_c2c_enabled": "0",
+                "shipping_ys_ec_newebpay_ship_ok_c2c_enabled": "1",
+                "shipping_ys_ec_newebpay_ship_711_b2c_enabled": "0"
+            },
+            "get": {
+                "tab": "shipping",
+                "saved": "1"
+            },
+            "status": 200,
+            "sha256": "325b9a989453b93a1b6a0cedcab17b03d48aa6345d9b32d7b0f03d956830b9f2",
+            "output_bytes": 5316,
+            "output_crlf": 0,
+            "output_lf": 124
+        },
+        {
+            "id": "installment-empty",
+            "settings": {
+                "ys_ec_newebpay_enabled": "0",
+                "ys_ec_newebpay_test_mode": "0"
+            },
+            "get": {
+                "tab": "installment"
+            },
+            "status": 200,
+            "sha256": "d47eeb966ae452347e7c080f4107a5ad10a06e7d81321031a1cfb6dc6e422489",
+            "output_bytes": 3226,
+            "output_crlf": 0,
+            "output_lf": 86
+        },
+        {
+            "id": "installment-configured",
+            "settings": {
+                "ys_ec_newebpay_enabled": "1",
+                "ys_ec_newebpay_test_mode": "1",
+                "ys_ec_newebpay_credit_enabled": "1",
+                "ys_ec_newebpay_installment_enabled": "1",
+                "ys_ec_newebpay_atm_enabled": "1",
+                "ys_ec_newebpay_cvs_enabled": "1",
+                "ys_ec_newebpay_barcode_enabled": "1",
+                "ys_ec_newebpay_linepay_enabled": "1",
+                "ys_ec_newebpay_applepay_enabled": "1",
+                "ys_ec_newebpay_debug_enabled": "1",
+                "ys_ec_newebpay_merchant_id": "A10 <shop> & \"merchant\"",
+                "ys_ec_newebpay_hash_key": "A10-CIPHERTEXT-KEY",
+                "ys_ec_newebpay_hash_iv": "A10-CIPHERTEXT-IV",
+                "ys_ec_newebpay_inst_flag": "3,6,12",
+                "shipping_ys_ec_newebpay_ship_711_c2c_enabled": "0",
+                "shipping_ys_ec_newebpay_ship_family_c2c_enabled": "1",
+                "shipping_ys_ec_newebpay_ship_hilife_c2c_enabled": "0",
+                "shipping_ys_ec_newebpay_ship_ok_c2c_enabled": "1",
+                "shipping_ys_ec_newebpay_ship_711_b2c_enabled": "0"
+            },
+            "get": {
+                "tab": "installment",
+                "saved": "1"
+            },
+            "status": 200,
+            "sha256": "dfeaf77a860b6070dbd34afedbf5257bf47e8139d31ce1947734c571333149e8",
+            "output_bytes": 3181,
+            "output_crlf": 0,
+            "output_lf": 86
+        },
+        {
+            "id": "callbacks-empty",
+            "settings": {
+                "ys_ec_newebpay_enabled": "0",
+                "ys_ec_newebpay_test_mode": "0"
+            },
+            "get": {
+                "tab": "callbacks"
+            },
+            "status": 200,
+            "sha256": "2dbd9e043b35e48c52a4e07218f15f3b07cc8816bdf9b25779ffff69ce591146",
+            "output_bytes": 3642,
+            "output_crlf": 0,
+            "output_lf": 91
+        },
+        {
+            "id": "callbacks-configured",
+            "settings": {
+                "ys_ec_newebpay_enabled": "1",
+                "ys_ec_newebpay_test_mode": "1",
+                "ys_ec_newebpay_credit_enabled": "1",
+                "ys_ec_newebpay_installment_enabled": "1",
+                "ys_ec_newebpay_atm_enabled": "1",
+                "ys_ec_newebpay_cvs_enabled": "1",
+                "ys_ec_newebpay_barcode_enabled": "1",
+                "ys_ec_newebpay_linepay_enabled": "1",
+                "ys_ec_newebpay_applepay_enabled": "1",
+                "ys_ec_newebpay_debug_enabled": "1",
+                "ys_ec_newebpay_merchant_id": "A10 <shop> & \"merchant\"",
+                "ys_ec_newebpay_hash_key": "A10-CIPHERTEXT-KEY",
+                "ys_ec_newebpay_hash_iv": "A10-CIPHERTEXT-IV",
+                "ys_ec_newebpay_inst_flag": "3,6,12",
+                "shipping_ys_ec_newebpay_ship_711_c2c_enabled": "0",
+                "shipping_ys_ec_newebpay_ship_family_c2c_enabled": "1",
+                "shipping_ys_ec_newebpay_ship_hilife_c2c_enabled": "0",
+                "shipping_ys_ec_newebpay_ship_ok_c2c_enabled": "1",
+                "shipping_ys_ec_newebpay_ship_711_b2c_enabled": "0"
+            },
+            "get": {
+                "tab": "callbacks",
+                "saved": "1"
+            },
+            "status": 200,
+            "sha256": "1b9fbf6cfa2a00fa445ede346dfacb562c9dbb0a819c25cc1c1f90ae530fdd3e",
+            "output_bytes": 3579,
+            "output_crlf": 0,
+            "output_lf": 91
+        },
+        {
+            "id": "log-empty",
+            "settings": {
+                "ys_ec_newebpay_enabled": "0",
+                "ys_ec_newebpay_test_mode": "0"
+            },
+            "get": {
+                "tab": "log"
+            },
+            "status": 200,
+            "sha256": "06da40c96a751d05d47e7e7ffe7831da429c3b4da404fc6c0bf7e78060b9de54",
+            "output_bytes": 2970,
+            "output_crlf": 0,
+            "output_lf": 81
+        },
+        {
+            "id": "log-configured",
+            "settings": {
+                "ys_ec_newebpay_enabled": "1",
+                "ys_ec_newebpay_test_mode": "1",
+                "ys_ec_newebpay_credit_enabled": "1",
+                "ys_ec_newebpay_installment_enabled": "1",
+                "ys_ec_newebpay_atm_enabled": "1",
+                "ys_ec_newebpay_cvs_enabled": "1",
+                "ys_ec_newebpay_barcode_enabled": "1",
+                "ys_ec_newebpay_linepay_enabled": "1",
+                "ys_ec_newebpay_applepay_enabled": "1",
+                "ys_ec_newebpay_debug_enabled": "1",
+                "ys_ec_newebpay_merchant_id": "A10 <shop> & \"merchant\"",
+                "ys_ec_newebpay_hash_key": "A10-CIPHERTEXT-KEY",
+                "ys_ec_newebpay_hash_iv": "A10-CIPHERTEXT-IV",
+                "ys_ec_newebpay_inst_flag": "3,6,12",
+                "shipping_ys_ec_newebpay_ship_711_c2c_enabled": "0",
+                "shipping_ys_ec_newebpay_ship_family_c2c_enabled": "1",
+                "shipping_ys_ec_newebpay_ship_hilife_c2c_enabled": "0",
+                "shipping_ys_ec_newebpay_ship_ok_c2c_enabled": "1",
+                "shipping_ys_ec_newebpay_ship_711_b2c_enabled": "0"
+            },
+            "get": {
+                "tab": "log",
+                "saved": "1"
+            },
+            "status": 200,
+            "sha256": "94f0ba8aef1f943be0870b8d78e6970714e218e85f95604410ca614f71b84829",
+            "output_bytes": 2925,
+            "output_crlf": 0,
+            "output_lf": 81
+        },
+        {
+            "id": "invalid-tab",
+            "settings": {
+                "ys_ec_newebpay_enabled": "1",
+                "ys_ec_newebpay_test_mode": "1",
+                "ys_ec_newebpay_credit_enabled": "1",
+                "ys_ec_newebpay_installment_enabled": "1",
+                "ys_ec_newebpay_atm_enabled": "1",
+                "ys_ec_newebpay_cvs_enabled": "1",
+                "ys_ec_newebpay_barcode_enabled": "1",
+                "ys_ec_newebpay_linepay_enabled": "1",
+                "ys_ec_newebpay_applepay_enabled": "1",
+                "ys_ec_newebpay_debug_enabled": "1",
+                "ys_ec_newebpay_merchant_id": "A10 <shop> & \"merchant\"",
+                "ys_ec_newebpay_hash_key": "A10-CIPHERTEXT-KEY",
+                "ys_ec_newebpay_hash_iv": "A10-CIPHERTEXT-IV",
+                "ys_ec_newebpay_inst_flag": "3,6,12",
+                "shipping_ys_ec_newebpay_ship_711_c2c_enabled": "0",
+                "shipping_ys_ec_newebpay_ship_family_c2c_enabled": "1",
+                "shipping_ys_ec_newebpay_ship_hilife_c2c_enabled": "0",
+                "shipping_ys_ec_newebpay_ship_ok_c2c_enabled": "1",
+                "shipping_ys_ec_newebpay_ship_711_b2c_enabled": "0"
+            },
+            "get": {
+                "tab": "bogus"
+            },
+            "status": 200,
+            "sha256": "b021499c14db99cdc6d9ac486e88d6bd7fe4a57d80d8933ca6c24ae64a7060d7",
+            "output_bytes": 4411,
+            "output_crlf": 0,
+            "output_lf": 111
+        },
+        {
+            "id": "key-only",
+            "settings": {
+                "ys_ec_newebpay_enabled": "1",
+                "ys_ec_newebpay_test_mode": "1",
+                "ys_ec_newebpay_credit_enabled": "1",
+                "ys_ec_newebpay_installment_enabled": "1",
+                "ys_ec_newebpay_atm_enabled": "1",
+                "ys_ec_newebpay_cvs_enabled": "1",
+                "ys_ec_newebpay_barcode_enabled": "1",
+                "ys_ec_newebpay_linepay_enabled": "1",
+                "ys_ec_newebpay_applepay_enabled": "1",
+                "ys_ec_newebpay_debug_enabled": "1",
+                "ys_ec_newebpay_merchant_id": "A10 <shop> & \"merchant\"",
+                "ys_ec_newebpay_hash_key": "A10-CIPHERTEXT-KEY",
+                "ys_ec_newebpay_hash_iv": "",
+                "ys_ec_newebpay_inst_flag": "3,6,12",
+                "shipping_ys_ec_newebpay_ship_711_c2c_enabled": "0",
+                "shipping_ys_ec_newebpay_ship_family_c2c_enabled": "1",
+                "shipping_ys_ec_newebpay_ship_hilife_c2c_enabled": "0",
+                "shipping_ys_ec_newebpay_ship_ok_c2c_enabled": "1",
+                "shipping_ys_ec_newebpay_ship_711_b2c_enabled": "0"
+            },
+            "get": {
+                "tab": "api"
+            },
+            "status": 200,
+            "sha256": "bf75314d7750ca1ceff5a21c1c7f8db0f412a8d0e28b860693328d21c8a81c0f",
+            "output_bytes": 4384,
+            "output_crlf": 0,
+            "output_lf": 111
+        },
+        {
+            "id": "iv-only",
+            "settings": {
+                "ys_ec_newebpay_enabled": "1",
+                "ys_ec_newebpay_test_mode": "1",
+                "ys_ec_newebpay_credit_enabled": "1",
+                "ys_ec_newebpay_installment_enabled": "1",
+                "ys_ec_newebpay_atm_enabled": "1",
+                "ys_ec_newebpay_cvs_enabled": "1",
+                "ys_ec_newebpay_barcode_enabled": "1",
+                "ys_ec_newebpay_linepay_enabled": "1",
+                "ys_ec_newebpay_applepay_enabled": "1",
+                "ys_ec_newebpay_debug_enabled": "1",
+                "ys_ec_newebpay_merchant_id": "A10 <shop> & \"merchant\"",
+                "ys_ec_newebpay_hash_key": "",
+                "ys_ec_newebpay_hash_iv": "A10-CIPHERTEXT-IV",
+                "ys_ec_newebpay_inst_flag": "3,6,12",
+                "shipping_ys_ec_newebpay_ship_711_c2c_enabled": "0",
+                "shipping_ys_ec_newebpay_ship_family_c2c_enabled": "1",
+                "shipping_ys_ec_newebpay_ship_hilife_c2c_enabled": "0",
+                "shipping_ys_ec_newebpay_ship_ok_c2c_enabled": "1",
+                "shipping_ys_ec_newebpay_ship_711_b2c_enabled": "0"
+            },
+            "get": {
+                "tab": "api"
+            },
+            "status": 200,
+            "sha256": "29ec259fcf79eaec212eb67c97c40dfbefe286aad555115637d40710af308ae1",
+            "output_bytes": 4384,
+            "output_crlf": 0,
+            "output_lf": 111
+        },
+        {
+            "id": "no-capability",
+            "settings": {
+                "ys_ec_newebpay_enabled": "0",
+                "ys_ec_newebpay_test_mode": "0"
+            },
+            "get": [],
+            "can_manage": false,
+            "status": 403,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "output_bytes": 0,
+            "output_crlf": 0,
+            "output_lf": 0
+        }
+    ],
+    "legacy_source_sha256": "943261347c940c7604cd7ab8f100b97116c623543df3392c31ee32278333513b",
+    "legacy_template_sha256": "7b79e0a5f94ac23f63dd6d09a280c3683fc5ab640f1a31d0a8ba3e716c014b5d",
+    "generation": {
+        "policy": "exact-git-object-bytes-v1",
+        "parent_commit": "b16b323a68996320b45f2ffbe793259b3bbf8ab4",
+        "object_format": "sha1",
+        "source_blob": "70732d211b339b5c86bb89df319dbbb043dcc299",
+        "legacy_template_blob": "75ebec623b5cf935e86245d5996b206a3a8814f0",
+        "export_method": "git -c core.autocrlf=false archive of the parent commit; blob ids recomputed from the exported bytes",
+        "output_policy": "Hash original rendered bytes verbatim. No CRLF/LF normalization of source, output, or golden comparison.",
+        "test_run_policy": "Execute in a separately verified Git-object export sandbox, not a checkout with platform EOL conversion.",
+        "php_versions": [
+            "8.5.4"
+        ],
+        "core_commit": "eff23c61014a15d18bbf8d3a70440df76687dc18",
+        "execution_gate": "CRLF rendering inputs are HOST_GATE rc2; no newline normalization. Only exact Git-object exports are test inputs.",
+        "shipping_boundary": "Goldens pin parent Git blobs, not arbitrary working-tree release archives. Packing from a CRLF checkout changes bytes; a reviewed LF source export is required for equivalent package bytes.",
+        "repinned_for": "The payment review tab is removed from both settings templates, so every legacy golden is re-rendered from the commit that removes it. A commit cannot name itself: parent and parent_commit record the commit this change is built on (b16b323), while source_blob and legacy_template_blob pin the exact Git blobs the goldens were rendered from (LF export, core eff23c61, PHP 8.5.4). Previous pin: 4ecf960 for the 1.1.0 consolidation."
+    }
+}

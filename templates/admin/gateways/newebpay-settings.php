@@ -5,6 +5,7 @@
  * @var bool $hash_iv_is_set
  * @var string $nonce_action
  * @var string $tab
+ * @var array<string,string> $snapshot_fields
  * @var array<string,string> $tabs
  * @var string $page_url
  * @var bool $saved
@@ -70,7 +71,14 @@ $logistics_descriptions = [
 	<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="ysca-form">
 		<input type="hidden" name="action" value="ys_ec_newebpay_save_settings">
 		<input type="hidden" name="ys_ec_newebpay_tab" value="<?php echo esc_attr( $tab ); ?>">
-		<?php wp_nonce_field( $nonce_action ); ?>
+		<?php
+		foreach ( $snapshot_fields as $name => $value ) {
+			?>
+			<input type="hidden" name="<?php echo esc_attr( $name ); ?>" value="<?php echo esc_attr( $value ); ?>">
+			<?php
+		}
+		wp_nonce_field( $nonce_action );
+		?>
 
 		<?php if ( 'api' === $tab ) : ?>
 			<div class="ys-ec-card">
@@ -146,7 +154,7 @@ $logistics_descriptions = [
 			<div class="ys-ec-card">
 				<h3><span class="dashicons dashicons-store"></span> <?php esc_html_e( 'NewebPay 物流方式', 'ys-cart-newebpay' ); ?></h3>
 				<div class="inside">
-					<p class="description"><?php esc_html_e( '運費、免運門檻與排序請到 YS CART 物流設定管理。', 'ys-cart-newebpay' ); ?> <a href="<?php echo esc_url( admin_url( 'admin.php?page=ys-ec-shipping' ) ); ?>"><?php esc_html_e( '前往物流設定', 'ys-cart-newebpay' ); ?></a></p>
+					<p class="description"><?php esc_html_e( '運費、免運門檻與排序請到 YS CART 物流設定管理。免運門檻以折扣前商品小計計算。', 'ys-cart-newebpay' ); ?> <a href="<?php echo esc_url( admin_url( 'admin.php?page=ys-ec-shipping' ) ); ?>"><?php esc_html_e( '前往物流設定', 'ys-cart-newebpay' ); ?></a></p>
 
 					<?php foreach ( (array) ( $settings['logistics'] ?? [] ) as $method_id => $method ) : ?>
 						<div class="ys-ec-form-group ysca-field ysca-card--soft ysca-card--inset">

@@ -2,26 +2,64 @@
 
 namespace YangSheep\YSCartNewebpay\Gateway\Newebpay;
 
+use YangSheep\Ecommerce\Admin\YSOrderAdmin;
 use YangSheep\Ecommerce\DTOs\YSPaymentDetailDTO;
 use YangSheep\Ecommerce\Models\YSOrder;
+use YangSheep\Ecommerce\Services\Order\YSOrderStatusSets;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentLifecycleService;
 use YangSheep\Ecommerce\Utils\YSLogger;
 
 defined( 'ABSPATH' ) || exit;
 
+if ( ! class_exists( YSNewebpayPaymentAttempt::class, false ) ) {
+	require_once __DIR__ . '/YSNewebpayPaymentAttempt.php';
+}
+if ( ! class_exists( YSNewebpayStoreNotice::class, false ) ) {
+	require_once __DIR__ . '/YSNewebpayStoreNotice.php';
+}
+
+/**
+ * 藍新回呼（Notify／Return）落帳。每個結果都帶 `ack`：這份回呼的處理結果是否已有落盤證據。
+ * 控制器只在 ack 為 true 時回 200；否則回非 200 讓藍新重送（控制器不設重放鍵，重送會真的重跑）。
+ *
+ *   - 有證據：Core 已入帳或已是目標狀態（success）、非付款回呼被 Core 業務拒絕、對得到單但無法入帳的已付款已記進
+ *     訂單事件（Core 拒收、號碼不是這張單的嘗試，後者連同「已通知」認領）、舊嘗試的已付款已記進遲到付款帳本、非付款的舊或不認得回呼。
+ *   - 沒有證據：Core lost／error／缺 outcome、讀不到單、帳本、訂單事件或「已通知」認領寫入失敗。
+ *   - 對不到任何單的已付款（handle_unmatched）：回 not_found，控制器回 404 讓藍新重送。
+ *
+ * 交給 Core 之前不寫訂單的任何欄位（1.1.0 起）：這份通知的付款明細鍵與門市、物流單號欄只在 Core 接受時寫。
+ * 被拒收或付款嘗試已換的通知，外掛不在訂單上寫這份通知的任何欄位；Core 沒有證實（lost、error）時外掛也不補寫（見 handle()）。
+ *
+ * 店家信（YSNewebpayStoreNotice）：舊嘗試與不認得號碼的已付款（重複付款、關單後繳舊號碼），在付款明細認領「已通知」，
+ * 認領到的這一份才寄，同一筆恰好一封。Core 拒收的不寄：已結束訂單的收款由 YS CART 自己寄；台灣的金流金額沒有小數，
+ * 金額不符的拒收不會發生。寄不出不影響 ack。
+ */
 final class YSNewebpayWebhookHandler {
-	private const META_TRADE_NO    = '_ys_newebpay_trade_no';
-	private const META_LAST_STATUS = '_ys_newebpay_last_status';
-	private const META_LAST_ACTION = '_ys_newebpay_last_action';
+	private const OFFLINE_PAYMENT_TYPES = [ 'VACC', 'CVS', 'BARCODE' ];
+	private const META_TRADE_NO         = '_ys_newebpay_trade_no';
+	private const META_LAST_STATUS      = '_ys_newebpay_last_status';
+	private const META_LAST_ACTION      = '_ys_newebpay_last_action';
+	private const META_COMPLETED_TRADE  = '_ys_newebpay_completed_trade_no';
+	private const CAS_WRITTEN           = 'written';
+	private const CAS_ABORTED           = 'aborted';
+	private const CAS_FAILED            = 'failed';
+	/** Core lifecycle 守衛回否時的 outcome（YSPaymentLifecycleService::OUTCOME_STALE）。 */
+	private const LIFECYCLE_STALE       = 'stale';
+	/** Core lifecycle 這一次真的改了訂單狀態（OUTCOME_APPLIED）；idempotent＝本來就是目標狀態。 */
+	private const LIFECYCLE_APPLIED     = 'applied';
+	/** Core lifecycle 業務拒絕的 outcome（OUTCOME_REJECTED：金額不符、禁止的狀態轉換、訂單不存在）。 */
+	private const LIFECYCLE_REJECTED    = 'rejected';
 
 	/**
-	 * @return array{success:bool,action:string,mapped:string,message:string}
+	 * @return array{success:bool,ack:bool,action:string,mapped:string,message:string}
 	 */
 	public static function handle( int $order_id, array $payload, string $source = 'webhook_newebpay_notify' ): array {
 		$order = YSOrder::find( $order_id );
 		if ( ! $order ) {
+			// 呼叫端已找到這張單才會進來；這裡讀不到只可能是查詢失敗或單剛被刪，都不是已處理。
 			return [
 				'success' => false,
+				'ack'     => false,
 				'action'  => 'missing_order',
 				'mapped'  => 'unknown',
 				'message' => 'Order not found.',
@@ -33,20 +71,47 @@ final class YSNewebpayWebhookHandler {
 		$trade_no          = YSNewebpayClient::extract_result_value( $payload, 'TradeNo' );
 		$payment_type      = strtoupper( YSNewebpayClient::extract_result_value( $payload, 'PaymentType' ) );
 		$pay_time          = YSNewebpayClient::extract_result_value( $payload, 'PayTime' );
-		$trade_status      = YSNewebpayClient::extract_result_value( $payload, 'TradeStatus', $status );
-		$action_key        = implode( '|', [ $status, $trade_status, $trade_no, $pay_time ] );
+		$trade_status      = YSNewebpayClient::extract_result_value( $payload, 'TradeStatus' );
+		$mapped            = self::map_status( $status, $payment_type, $pay_time, $trade_status );
+		$legacy_action_key = implode( '|', [
+			$status,
+			YSNewebpayClient::extract_result_value( $payload, 'TradeStatus', $status ),
+			$trade_no,
+			$pay_time,
+		] );
+		$offline_success = 'SUCCESS' === $status && in_array( $payment_type, self::OFFLINE_PAYMENT_TYPES, true );
+		// 同筆離線交易的取號和收款各自去重；兩入口的收款字樣或付款時間可不同。
+		$action_key = $offline_success
+			? self::offline_action_key( $mapped, $trade_no, $legacy_action_key )
+			: $legacy_action_key;
 
 		$existing_detail = json_decode( (string) ( $order->payment_detail ?? '{}' ), true );
 		if ( ! is_array( $existing_detail ) ) {
 			$existing_detail = [];
 		}
 
+		// 先判斷號碼屬於哪一次付款嘗試（只看付款嘗試身分，不看時間）。
+		// 不是目前嘗試的回呼不碰目前嘗試的任何鍵、欄位與狀態。
+		$ownership = YSNewebpayPaymentAttempt::classify( $order_id, $order, $existing_detail, $merchant_order_no );
+		if ( YSNewebpayPaymentAttempt::CURRENT !== $ownership ) {
+			return self::handle_not_current( $ownership, $order_id, $payload, $mapped, $merchant_order_no, $trade_no, $source );
+		}
+
+		// 已處理標記只在 Core 證實之後才寫（見下方 Core 成功後的補寫）。已付款另要「同筆已完成」，
+		// 或舊版（標記先於入帳寫入）留下的相符標記加上訂單已在付款後狀態，才當成重送。
+		$stored_action = (string) ( $existing_detail[ self::META_LAST_ACTION ] ?? '' );
+		$completed     = '' !== $trade_no && $trade_no === ( $existing_detail[ self::META_COMPLETED_TRADE ] ?? null );
 		if (
 			(string) ( $existing_detail[ self::META_TRADE_NO ] ?? '' ) === $trade_no
-			&& (string) ( $existing_detail[ self::META_LAST_ACTION ] ?? '' ) === $action_key
+			&& ( $offline_success
+				? self::offline_action_matches( $order, $existing_detail, $mapped, $payment_type, $trade_no, $stored_action, $action_key, $legacy_action_key )
+				: ( 'paid' === $mapped
+					? $completed || ( $stored_action === $action_key && self::order_is_paid( $order ) )
+					: $stored_action === $action_key ) )
 		) {
 			return [
 				'success' => true,
+				'ack'     => true,
 				'action'  => 'idempotent_noop',
 				'mapped'  => 'noop',
 				'message' => 'Already processed.',
@@ -55,71 +120,37 @@ final class YSNewebpayWebhookHandler {
 
 		$gateway_id = (string) ( $order->gateway_id ?? '' );
 		$detail    = self::build_detail_dto( $payload, $gateway_id );
-		$mapped    = self::map_status( $status, $payment_type, $pay_time, $trade_status );
 
 		$store_detail = self::extract_store_detail( $payload );
 
-		// R14（CODEX 跨 repo 金融一致性）：payment_detail 改 **CAS mutator 寫入**——
-		// 舊 whole-JSON 盲寫以進場 stale $order 做 RMW，會在 core 退款 CAS 成功後
-		// 反向整包覆蓋 ledger（succeeded 倒退）。附帶欄位（gateway_trade_no／CVS）
-		// 同語句 SET；寫入失敗必須消費（不得繼續 transition）。
-		$also_fields = [];
-		if ( '' !== $trade_no ) {
-			$also_fields['gateway_trade_no'] = $trade_no;
-		}
-		if ( ! empty( $store_detail['store_id'] ) ) {
-			$also_fields['cvs_store_id'] = (string) $store_detail['store_id'];
-		}
-		if ( ! empty( $store_detail['store_name'] ) ) {
-			$also_fields['cvs_store_name'] = (string) $store_detail['store_name'];
-		}
-		if ( ! empty( $store_detail['store_address'] ) ) {
-			$also_fields['cvs_store_addr'] = (string) $store_detail['store_address'];
-		}
-		if ( ! empty( $store_detail['lgs_no'] ) ) {
-			$also_fields['tracking_number'] = (string) $store_detail['lgs_no'];
-		}
-		$detail_written = self::cas_update_payment_detail(
-			$order_id,
-			static function ( array $fresh_detail ) use ( $trade_no, $status, $action_key, $merchant_order_no, $payment_type, $payload, $store_detail ): array {
-				$fresh_detail[ self::META_TRADE_NO ]    = $trade_no;
-				$fresh_detail[ self::META_LAST_STATUS ] = $status;
-				$fresh_detail[ self::META_LAST_ACTION ] = $action_key;
-				$fresh_detail['newebpay_merchant_order_no'] = $merchant_order_no ?: (string) ( $fresh_detail['newebpay_merchant_order_no'] ?? '' );
-				$fresh_detail['newebpay_payment_type']      = $payment_type;
-				$fresh_detail['newebpay_callback_at']       = current_time( 'mysql' );
-				$fresh_detail['newebpay_status_message']    = (string) ( $payload['Message'] ?? '' );
-				if ( ! empty( $store_detail ) ) {
-					$fresh_detail['newebpay_store'] = $store_detail;
-					$fresh_detail['shipping']       = array_merge(
-						is_array( $fresh_detail['shipping'] ?? null ) ? $fresh_detail['shipping'] : [],
-						self::store_detail_to_shipping( $store_detail )
-					);
-				}
-				return $fresh_detail;
-			},
-			$also_fields
-		);
-		if ( ! $detail_written ) {
-			YSLogger::error( 'newebpay', 'CRITICAL: webhook payment_detail 寫入失敗（中止，不進行狀態轉換）', [
-				'order_id' => $order_id,
-				'trade_no' => $trade_no,
-			] );
-			return [
-				'success' => false,
-				'action'  => 'persist_failed',
-				'mapped'  => $mapped,
-				'message' => 'payment_detail persist failed.',
-			];
-		}
+		// 1.1.0 起交給 Core 之前不寫訂單的任何欄位。被 YS CART 拒收（金額不符、訂單已結束、禁止的轉換）或
+		// 付款嘗試已換（Core 守衛擋下）的通知，外掛不在訂單上寫這份通知的任何欄位；Core 沒有證實（lost、error）時外掛也不補寫。
+		// 拒收的事實記在訂單事件與 log。
+		// 這份通知要記的付款明細鍵與門市、物流單號欄（notice_detail_fields()、notice_columns()）規則同付款號碼欄：
+		//   - 預期 Core 會轉狀態：交給 Core 在同一句 UPDATE 寫（YSPaymentLifecycleService 的 detail_patch 與 columns），
+		//     Core 接受才寫、拒收什麼都不寫；Core 改狀態後同步觸發的狀態 hook（例如自動建物流單讀 cvs_store_id）讀得到門市欄。
+		//   - 訂單本來就是目標狀態（Core 冪等）：不交給 Core，Core 證實後在已處理標記那一句只補空白的鍵與欄，不蓋掉先前那份通知記下的值。
+		$notice_fields  = self::notice_detail_fields( $trade_no, $status, $merchant_order_no, $payment_type, $payload, $store_detail );
+		$notice_columns = self::notice_columns( $store_detail );
+		$hand_to_core   = ! self::already_in_target_status( $order, $mapped );
+		$core_options   = $hand_to_core
+			? [
+				'detail_patch' => static fn( array $fresh_detail ): array => self::apply_notice_fields( $fresh_detail, $notice_fields, false ),
+				'columns'      => $notice_columns,
+			]
+			: [];
+		// 守衛＝在 Core 寫入當下讀到的最新明細與訂單列上，號碼仍是目前嘗試。三個 lifecycle 與 Core 證實後的已處理標記共用。
+		$attempt_guard = YSNewebpayPaymentAttempt::guard( $order_id, $merchant_order_no );
 
 		$result = [
 			'success' => true,
+			'ack'     => false,
 			'action'  => 'no_transition',
 			'mapped'  => $mapped,
 			'message' => 'Processed.',
 		];
 
+		$transition = null;
 		if ( 'paid' === $mapped ) {
 			// v2.x 安全：若 payload 取不到 Amt，paid_amount 缺席 → 核心金額守衛 fail-open
 			// （不核對金額）。明確記 warning 供營運稽核（仍依藍新成功通知推進，留下軌跡）。
@@ -134,11 +165,11 @@ final class YSNewebpayWebhookHandler {
 					]
 				);
 			}
-			$transition = YSPaymentLifecycleService::mark_paid( $order_id, $detail, $source );
+			$transition = YSPaymentLifecycleService::mark_paid( $order_id, $detail, $source, $attempt_guard, $core_options );
 			$result['action']  = ! empty( $transition['success'] ) ? 'mark_paid' : 'mark_paid_rejected';
 			$result['message'] = (string) ( $transition['message'] ?? '' );
 		} elseif ( 'pending_offline' === $mapped ) {
-			$transition = YSPaymentLifecycleService::mark_pending_offline( $order_id, $detail, $source . '_pending' );
+			$transition = YSPaymentLifecycleService::mark_pending_offline( $order_id, $detail, $source . '_pending', $attempt_guard, $core_options );
 			$result['action']  = ! empty( $transition['success'] ) ? 'mark_pending_offline' : 'mark_pending_offline_rejected';
 			$result['message'] = (string) ( $transition['message'] ?? '' );
 		} elseif ( 'failed' === $mapped ) {
@@ -146,13 +177,104 @@ final class YSNewebpayWebhookHandler {
 				$order_id,
 				$detail->add_note( 'NewebPay payment failed or was cancelled.', 'warning' ),
 				$source,
-				'failed'
+				'failed',
+				$attempt_guard,
+				$core_options
 			);
 			$result['action']  = ! empty( $transition['success'] ) ? 'mark_failed' : 'mark_failed_rejected';
 			$result['message'] = (string) ( $transition['message'] ?? '' );
 		}
 
-		do_action( 'ys_newebpay_payment_status_changed', $order_id, $payload, $result['action'], $mapped );
+		$outcome = is_array( $transition ) && is_string( $transition['outcome'] ?? null ) ? $transition['outcome'] : '';
+		if ( self::LIFECYCLE_STALE === $outcome ) {
+			// 讀到單之後、Core 轉狀態之前付款嘗試換了（例如顧客重付）：Core 守衛擋下，這筆回呼已屬於舊嘗試，Core 什麼都沒寫。
+			// 照最新的那一列重新分流（舊嘗試的已付款記進遲到付款帳本），不發狀態變更 action。
+			return self::reroute_after_attempt_change( $order_id, $payload, $mapped, $merchant_order_no, $trade_no, $source );
+		}
+
+		// 付款狀態變更 action 只在 Core 這一次真的改了狀態（applied）時發一次。未證實（lost、error、缺 outcome）、
+		// 重送（Core 冪等）與 Core 拒絕（已付款記在訂單事件、非付款沒有款項）都不發。
+		$status_changed = false;
+		if ( is_array( $transition ) && true === ( $transition['success'] ?? null ) ) {
+			// Core 已入帳或本來就是目標狀態：Core 的訂單狀態就是證據。之後才補寫已處理標記（已付款連同「同筆已完成」）；
+			// 補寫失敗只記 warning、不改回非 200——重送會再走 Core 冪等，期間付款嘗試若已換，重送反而會被誤記成遲到款。
+			// 付款號碼欄（gateway_trade_no）跟標記同一句寫：Core 這一次轉了狀態（applied）就記這份通知的交易編號；
+			// Core 冪等時只補還沒換成交易編號的欄位（空白，或仍是綁定時寫的商店訂單編號），不蓋掉已記的交易編號。
+			// Core 的付款後效果（寄信、外部 hook）在請求結束才交付（YSPaidEffectsShutdownBatch），讀到的是這裡補寫後的欄位。
+			// 這份通知的明細鍵與門市欄：交給 Core 的已由 Core 寫好；沒交給 Core 的（預期冪等）在這一句寫，
+			// Core 這一次其實轉了狀態（預期之外的競態）就覆寫，冪等就只補空白——規則同付款號碼欄。
+			$fill_mode    = $hand_to_core ? null : self::LIFECYCLE_APPLIED !== $outcome;
+			$trade_column = static function ( object $fresh_row ) use ( $trade_no, $outcome, $merchant_order_no, $fill_mode, $notice_columns ): array {
+				$columns = [];
+				if ( null !== $fill_mode ) {
+					foreach ( $notice_columns as $column => $value ) {
+						if ( ! $fill_mode || '' === (string) ( $fresh_row->{$column} ?? '' ) ) {
+							$columns[ $column ] = $value;
+						}
+					}
+				}
+				if ( '' === $trade_no ) {
+					return $columns;
+				}
+				$stored = (string) ( $fresh_row->gateway_trade_no ?? '' );
+				if ( self::LIFECYCLE_APPLIED === $outcome || '' === $stored || $stored === $merchant_order_no ) {
+					$columns['gateway_trade_no'] = $trade_no;
+				}
+				return $columns;
+			};
+			$marked = self::cas_update_payment_detail(
+				$order_id,
+				static function ( array $fresh_detail, ?object $fresh_row = null ) use ( $attempt_guard, $trade_no, $action_key, $mapped, $fill_mode, $notice_fields ): ?array {
+					if ( ! $attempt_guard( $fresh_detail, $fresh_row ) ) {
+						return null;
+					}
+					if ( null !== $fill_mode ) {
+						$fresh_detail = self::apply_notice_fields( $fresh_detail, $notice_fields, $fill_mode );
+					}
+					// 訂單記的交易編號不是這一份（只補空白時不蓋掉先前那份）：整句不寫，不替這份通知寫已處理標記與付款號碼。
+					if ( $trade_no !== ( $fresh_detail[ self::META_TRADE_NO ] ?? null ) ) {
+						return null;
+					}
+					$fresh_detail[ self::META_LAST_ACTION ] = $action_key;
+					if ( 'paid' === $mapped && '' !== $trade_no ) {
+						$fresh_detail[ self::META_COMPLETED_TRADE ] = $trade_no;
+					}
+					return $fresh_detail;
+				},
+				$trade_column
+			);
+			if ( self::CAS_WRITTEN !== $marked ) {
+				YSLogger::warning( 'newebpay', '藍新回呼已由 YS CART 證實，但已處理標記未寫入；重送會再交 YS CART 冪等處理', [
+					'order_id' => $order_id,
+					'trade_no' => $trade_no,
+					'cas'      => $marked,
+				] );
+			}
+			$result['ack']  = true;
+			$status_changed = self::LIFECYCLE_APPLIED === $outcome;
+		} elseif ( self::LIFECYCLE_REJECTED === $outcome ) {
+			if ( 'paid' === $mapped ) {
+				// 藍新說已付款、YS CART 拒絕入帳（例如金額不符或訂單已結束）：在訂單上寫一筆訂單事件＋CRITICAL，寫成才算已處理。
+				// 不另寄店家信：已結束訂單的目前嘗試收款由 YS CART 自己寄「已結束的訂單收到付款」；台灣的金流金額沒有小數，
+				// 金額不符的拒收不會發生。不發付款狀態變更 action（訂單狀態沒有變）。
+				$result['ack'] = self::record_unapplied_paid( 'rejected', $order_id, $payload, $merchant_order_no, $trade_no, $source );
+			} else {
+				// 失敗與取號被拒：沒有款項，重送也只會再被拒。
+				$result['ack'] = true;
+			}
+		} else {
+			// lost、error 或缺 outcome：Core 沒有證實，讓藍新重送。
+			YSLogger::warning( 'newebpay', '藍新回呼未由 YS CART 證實，回非 200 讓藍新重送', [
+				'order_id' => $order_id,
+				'trade_no' => $trade_no,
+				'mapped'   => $mapped,
+				'outcome'  => $outcome,
+			] );
+		}
+
+		if ( $status_changed ) {
+			do_action( 'ys_newebpay_payment_status_changed', $order_id, $payload, $result['action'], $mapped );
+		}
 
 		YSLogger::info(
 			'newebpay',
@@ -170,12 +292,502 @@ final class YSNewebpayWebhookHandler {
 		return $result;
 	}
 
+	/**
+	 * 處理途中付款嘗試換了（Core lifecycle 的守衛擋下、回 stale）：重讀訂單、重判歸屬再分流。
+	 * 重讀後仍判成目前嘗試代表守衛與歸屬判斷對不上，當不認得處理（不轉狀態、記 error log）。
+	 *
+	 * @return array{success:bool,ack:bool,action:string,mapped:string,message:string}
+	 */
+	private static function reroute_after_attempt_change(
+		int $order_id,
+		array $payload,
+		string $mapped,
+		string $merchant_order_no,
+		string $trade_no,
+		string $source
+	): array {
+		$latest = YSOrder::find( $order_id );
+		if ( ! $latest ) {
+			// 重讀不到單：不知道現在歸屬，不當成已處理，讓藍新重送。
+			return [
+				'success' => false,
+				'ack'     => false,
+				'action'  => 'missing_order',
+				'mapped'  => $mapped,
+				'message' => 'Order not found.',
+			];
+		}
+		$latest_detail = json_decode( (string) ( $latest->payment_detail ?? '{}' ), true );
+		$ownership     = YSNewebpayPaymentAttempt::classify( $order_id, $latest, is_array( $latest_detail ) ? $latest_detail : [], $merchant_order_no );
+		if ( YSNewebpayPaymentAttempt::CURRENT === $ownership ) {
+			$ownership = YSNewebpayPaymentAttempt::UNKNOWN;
+		}
+
+		return self::handle_not_current( $ownership, $order_id, $payload, $mapped, $merchant_order_no, $trade_no, $source );
+	}
+
+	/**
+	 * 號碼不是目前嘗試：舊嘗試的已付款記進遲到付款帳本與訂單事件（不轉狀態、不碰目前嘗試），第一次落帳時寄恰好一封店家信；
+	 * 舊嘗試的其他回呼只留 log；不認得的號碼記 error log，已付款另記訂單事件＋CRITICAL，並認領「已通知」後寄恰好一封店家信。
+	 * 都不呼叫 lifecycle、不發狀態變更 action。
+	 *
+	 * @return array{success:bool,ack:bool,action:string,mapped:string,message:string}
+	 */
+	private static function handle_not_current(
+		string $ownership,
+		int $order_id,
+		array $payload,
+		string $mapped,
+		string $merchant_order_no,
+		string $trade_no,
+		string $source
+	): array {
+		$status = strtoupper( (string) ( $payload['Status'] ?? '' ) );
+
+		if ( YSNewebpayPaymentAttempt::RETIRED !== $ownership ) {
+			YSLogger::error( 'newebpay', '藍新回呼的商店訂單編號不是這張訂單目前或先前的付款嘗試，未處理', [
+				'order_id'          => $order_id,
+				'merchant_order_no' => $merchant_order_no,
+				'trade_no'          => $trade_no,
+				'status'            => $status,
+				'mapped'            => $mapped,
+				'source'            => $source,
+			] );
+			$ack = true;
+			if ( 'paid' === $mapped ) {
+				// 已付款但號碼不是這張單的嘗試（例如處理途中付款嘗試換了）：在訂單上寫一筆訂單事件＋CRITICAL，不入帳到目前嘗試；寫成才算已處理。
+				$ack = self::record_unapplied_paid( 'unknown_attempt', $order_id, $payload, $merchant_order_no, $trade_no, $source );
+			}
+			return [
+				'success' => false,
+				'ack'     => $ack,
+				'action'  => 'unknown_attempt',
+				'mapped'  => $mapped,
+				'message' => 'Merchant order number does not belong to this order.',
+			];
+		}
+
+		if ( 'paid' !== $mapped ) {
+			YSLogger::info( 'newebpay', '藍新先前付款嘗試的回呼（未付款），不影響目前付款嘗試', [
+				'order_id'          => $order_id,
+				'merchant_order_no' => $merchant_order_no,
+				'trade_no'          => $trade_no,
+				'status'            => $status,
+				'mapped'            => $mapped,
+				'source'            => $source,
+			] );
+			return [
+				'success' => true,
+				'ack'     => true,
+				'action'  => 'retired_attempt_ignored',
+				'mapped'  => $mapped,
+				'message' => 'Callback belongs to a previous payment attempt.',
+			];
+		}
+
+		$content   = (string) wp_json_encode( $payload );
+		$entry_key = '' !== $trade_no ? $trade_no : 'sha256:' . hash( 'sha256', $content );
+		$outcome   = YSNewebpayPaymentAttempt::record_late_settlement(
+			$order_id,
+			$merchant_order_no,
+			$entry_key,
+			[
+				'trade_no'       => $trade_no,
+				'amount'         => self::extract_paid_amount( $payload ),
+				'payment_type'   => strtoupper( YSNewebpayClient::extract_result_value( $payload, 'PaymentType' ) ),
+				'status'         => $status,
+				'trade_status'   => YSNewebpayClient::extract_result_value( $payload, 'TradeStatus' ),
+				'pay_time'       => YSNewebpayClient::extract_result_value( $payload, 'PayTime' ),
+				'source'         => $source,
+				'content_sha256' => hash( 'sha256', $content ),
+				'recorded_at'    => current_time( 'mysql' ),
+			]
+		);
+
+		if ( 'not_retired' === $outcome ) {
+			// 帳本寫入時在同一列上重判，已不是這張單的舊嘗試：當不認得的已付款處理（訂單事件＋CRITICAL，寫成才算已處理）。
+			YSLogger::error( 'newebpay', '藍新先前付款嘗試收到付款，但寫入時已無法確認歸屬，改記訂單事件', [
+				'order_id'          => $order_id,
+				'merchant_order_no' => $merchant_order_no,
+				'trade_no'          => $trade_no,
+				'source'            => $source,
+			] );
+			$ack = self::record_unapplied_paid( 'unknown_attempt', $order_id, $payload, $merchant_order_no, $trade_no, $source );
+		} else {
+			// 帳本在訂單明細裡（record_late_settlement 另寫訂單事件與 error log）：帳本已在（這一份新記或先前已記）就算已處理；
+			// 寫入失敗回未處理，讓藍新重送把帳本補上。
+			// 店家信（重複付款請退款、關單後繳舊號碼請核對）另在付款明細認領「已通知」，認領到的這一份才寄恰好一封，
+			// 不看帳本這一次是不是新記：帳本其實已寫入、但讀回時同一列被別的寫入改過而回報失敗的，藍新重送時也會補寄一封。
+			$ack = 'failed' !== $outcome
+				&& self::notify_store_once(
+					YSNewebpayStoreNotice::REASON_RETIRED,
+					$order_id,
+					YSNewebpayPaymentAttempt::late_event_key( $merchant_order_no, $entry_key ),
+					$payload,
+					$merchant_order_no,
+					$trade_no,
+					$source
+				);
+		}
+
+		return [
+			'success' => in_array( $outcome, [ 'recorded', 'already_recorded' ], true ),
+			'ack'     => $ack,
+			'action'  => 'late_settlement_' . $outcome,
+			'mapped'  => $mapped,
+			'message' => 'Payment for a previous attempt recorded on the order for manual review.',
+		];
+	}
+
+	/**
+	 * 控制器乾淨查無的回呼（號碼不是任何一張單目前或先前的藍新嘗試）：
+	 * - 已付款：記一筆 CRITICAL（已驗章的商店訂單編號、藍新交易編號、金額、付款方式，拆得出才記訂單 ID；不記卡號、原文與金鑰），
+	 *   回 not_found，控制器回 404 讓藍新重送。不入帳、不寫任何紀錄到站台。
+	 * - 未付款（取號、失敗）：沒有款項，記 warning 後回已處理（200）。
+	 *
+	 * @param int $order_id_hint YS 格式號碼裡的訂單 ID（可能不存在）；其他格式給 0。
+	 * @return array{success:bool,ack:bool,action:string,mapped:string,message:string,not_found?:bool}
+	 */
+	public static function handle_unmatched( array $payload, int $order_id_hint, string $source ): array {
+		$status = strtoupper( (string) ( $payload['Status'] ?? '' ) );
+		$mapped = self::map_status(
+			$status,
+			strtoupper( YSNewebpayClient::extract_result_value( $payload, 'PaymentType' ) ),
+			YSNewebpayClient::extract_result_value( $payload, 'PayTime' ),
+			YSNewebpayClient::extract_result_value( $payload, 'TradeStatus' )
+		);
+		$context = [
+			'merchant_order_no' => YSNewebpayClient::extract_result_value( $payload, 'MerchantOrderNo' ),
+			'trade_no'          => YSNewebpayClient::extract_result_value( $payload, 'TradeNo' ),
+			'status'            => $status,
+			'mapped'            => $mapped,
+			'source'            => $source,
+		];
+		if ( 'paid' !== $mapped ) {
+			YSLogger::warning( 'newebpay', 'Notify order not found', $context );
+			return [
+				'success' => false,
+				'ack'     => true,
+				'action'  => 'unmatched_ignored',
+				'mapped'  => $mapped,
+				'message' => 'No matching payment attempt; nothing to collect.',
+			];
+		}
+
+		$context['amount']       = self::extract_paid_amount( $payload );
+		$context['payment_type'] = strtoupper( YSNewebpayClient::extract_result_value( $payload, 'PaymentType' ) );
+		if ( $order_id_hint > 0 ) {
+			$context['order_id'] = $order_id_hint;
+		}
+		YSLogger::error( 'newebpay', 'CRITICAL: 藍新已付款通知對不到任何付款嘗試（Notify order not found），未入帳，回 404 讓藍新重送', $context );
+
+		return [
+			'success'   => false,
+			'ack'       => false,
+			'not_found' => true,
+			'action'    => 'not_found_paid',
+			'mapped'    => $mapped,
+			'message'   => 'Paid callback without a matching payment attempt.',
+		];
+	}
+
+	/**
+	 * 對得到單、但沒有入帳的已付款（Core 拒收，或號碼不是這張單目前或先前的嘗試）：在訂單上寫一筆訂單事件，並記 CRITICAL。
+	 * 紀錄留在訂單上，不另設站台層清單。
+	 *
+	 * 店家信：
+	 *   - Core 拒收（'rejected'）不寄。只有目前嘗試會走到 Core，已結束訂單的收款由 YS CART 自己寄「已結束的訂單收到付款」；
+	 *     台灣的金流金額沒有小數，金額不符的拒收不會發生。舊嘗試與不認得的號碼都不經過 Core，YS CART 不會為它們寄信。
+	 *   - 號碼不是這張單的嘗試（'unknown_attempt'）但確實收到錢：事件寫成後交給 notify_store_once() 認領「已通知」，
+	 *     認領到才寄恰好一封；認領寫不進去回 false（還沒寄，重送安全）。寄不出只記 warning，不影響回傳。
+	 *
+	 * 事件以 `newebpay_unapplied_paid:` 加 sha256(商店訂單編號｜交易編號) 去重（交易編號空時改用回呼內容雜湊），
+	 * 同一筆重送不會重複；「已通知」認領用同一把鍵。回傳紀錄是否已在訂單上（新寫或先前已寫）；寫不進去回 false，
+	 * 呼叫端據此回非 200 讓藍新重送。
+	 *
+	 * @param string $reason 'rejected'（Core 拒收）｜'unknown_attempt'（號碼不是這張單的嘗試）
+	 */
+	private static function record_unapplied_paid(
+		string $reason,
+		int $order_id,
+		array $payload,
+		string $merchant_order_no,
+		string $trade_no,
+		string $source
+	): bool {
+		$amount       = self::extract_paid_amount( $payload );
+		$payment_type = strtoupper( YSNewebpayClient::extract_result_value( $payload, 'PaymentType' ) );
+		$entry_key    = '' !== $trade_no ? $trade_no : 'sha256:' . hash( 'sha256', (string) wp_json_encode( $payload ) );
+		$event_key    = 'newebpay_unapplied_paid:' . hash( 'sha256', $merchant_order_no . '|' . $entry_key );
+		$message      = sprintf(
+			'rejected' === $reason
+				? '藍新回報商店訂單編號 %1$s 已付款（藍新交易編號：%2$s，金額：%3$s），但 YS CART 拒絕入帳（例如金額不符或訂單已結束）。系統未自動入帳，請到藍新後台核對後人工處理。'
+				: '藍新回報商店訂單編號 %1$s 已付款（藍新交易編號：%2$s，金額：%3$s），但這個編號不是此訂單目前或先前的付款嘗試。系統未自動入帳，請到藍新後台核對後人工處理。',
+			'' !== $merchant_order_no ? $merchant_order_no : '—',
+			'' !== $trade_no ? $trade_no : '—',
+			null === $amount ? '—' : (string) $amount
+		);
+
+		$written = false;
+		try {
+			if ( is_callable( [ YSOrderAdmin::class, 'log_order_event_once' ] ) ) {
+				$written = true === YSOrderAdmin::log_order_event_once(
+					$order_id,
+					'newebpay_unapplied_paid',
+					$event_key,
+					[
+						'message'  => $message,
+						'actor'    => 'system',
+						'actor_id' => 0,
+						'meta'     => [
+							'merchant_order_no' => $merchant_order_no,
+							'trade_no'          => $trade_no,
+							'amount'            => $amount,
+							'payment_type'      => $payment_type,
+							'reason'            => $reason,
+							'source'            => $source,
+						],
+					]
+				);
+			}
+		} catch ( \Throwable $error ) {
+			unset( $error );
+			$written = false;
+		}
+
+		YSLogger::error( 'newebpay', $written
+			? 'CRITICAL: 藍新已付款但未入帳，已記在訂單事件；請到藍新後台核對後人工處理'
+			: 'CRITICAL: 藍新已付款但未入帳，訂單事件寫入失敗；回非 200 讓藍新重送', [
+			'order_id'          => $order_id,
+			'merchant_order_no' => $merchant_order_no,
+			'trade_no'          => $trade_no,
+			'amount'            => $amount,
+			'payment_type'      => $payment_type,
+			'reason'            => $reason,
+			'source'            => $source,
+			'event_written'     => $written,
+		] );
+
+		if ( ! $written || 'unknown_attempt' !== $reason ) {
+			return $written;
+		}
+
+		return self::notify_store_once( YSNewebpayStoreNotice::REASON_UNKNOWN, $order_id, $event_key, $payload, $merchant_order_no, $trade_no, $source );
+	}
+
+	/**
+	 * 紀錄已寫在訂單上、但沒有入帳的已付款：在付款明細認領「已通知」（鍵＝這筆付款的訂單事件冪等鍵），
+	 * 這一份真的寫入認領才寄店家信，所以同一筆不論重送幾次都只寄一封。
+	 * 認領寫不進去時還沒寄：記 CRITICAL、回 false，讓藍新重送再認領一次。寄不出只記 warning，不影響回傳。
+	 *
+	 * @param string $reason YSNewebpayStoreNotice::REASON_RETIRED｜REASON_UNKNOWN
+	 */
+	private static function notify_store_once(
+		string $reason,
+		int $order_id,
+		string $claim_key,
+		array $payload,
+		string $merchant_order_no,
+		string $trade_no,
+		string $source
+	): bool {
+		$claim = YSNewebpayStoreNotice::claim( $order_id, $claim_key );
+		if ( YSNewebpayStoreNotice::CLAIM_FAILED === $claim ) {
+			YSLogger::error( 'newebpay', 'CRITICAL: 藍新已付款但未入帳，紀錄已寫在訂單上，但店家通知的認領寫不進去；回非 200 讓藍新重送', [
+				'order_id'          => $order_id,
+				'merchant_order_no' => $merchant_order_no,
+				'trade_no'          => $trade_no,
+				'reason'            => $reason,
+				'source'            => $source,
+				'notice'            => $claim,
+			] );
+			return false;
+		}
+		if ( YSNewebpayStoreNotice::CLAIMED === $claim ) {
+			YSNewebpayStoreNotice::send( $order_id, $reason, self::notice_facts( $payload, $merchant_order_no, $trade_no ) );
+		}
+
+		return true;
+	}
+
+	/**
+	 * 店家信用的已驗章欄位（不含卡號、原文與金鑰）。
+	 *
+	 * @return array{merchant_order_no:string,trade_no:string,amount:mixed,payment_type:string,pay_time:string}
+	 */
+	private static function notice_facts( array $payload, string $merchant_order_no, string $trade_no ): array {
+		return [
+			'merchant_order_no' => $merchant_order_no,
+			'trade_no'          => $trade_no,
+			'amount'            => self::extract_paid_amount( $payload ),
+			'payment_type'      => strtoupper( YSNewebpayClient::extract_result_value( $payload, 'PaymentType' ) ),
+			'pay_time'          => YSNewebpayClient::extract_result_value( $payload, 'PayTime' ),
+		];
+	}
+
+	/** 訂單是不是付款後狀態（YS CART 3.0.2 的 YSOrderStatusSets；更舊的 Core 一律回否，交 Core 冪等判斷）。 */
+	private static function order_is_paid( object $order ): bool {
+		return class_exists( YSOrderStatusSets::class )
+			&& method_exists( YSOrderStatusSets::class, 'is_paid' )
+			&& YSOrderStatusSets::is_paid( is_string( $order->status ?? null ) ? $order->status : '' );
+	}
+
+	/**
+	 * 讀到的訂單是不是已在這份通知的目標狀態（Core 會走冪等分支）：已付款看處理中或付款後狀態（Core 對付款後狀態走收據重放），
+	 * 取號看待繳費，失敗看失敗。只用來決定這份通知的明細鍵與門市欄交不交給 Core 寫；預判錯了也只差在覆寫或只補空白，
+	 * 拒收時兩邊都不寫。
+	 */
+	private static function already_in_target_status( object $order, string $mapped ): bool {
+		$current = is_string( $order->status ?? null ) ? $order->status : '';
+		return match ( $mapped ) {
+			'paid'            => 'processing' === $current || self::order_is_paid( $order ),
+			'pending_offline' => 'offline_payment' === $current,
+			'failed'          => 'failed' === $current,
+			default           => false,
+		};
+	}
+
+	/**
+	 * 這份通知要記在付款明細的鍵（順序同 1.1.0 以前的前置寫入）：外掛自己的交易編號與狀態標記、藍新回傳的商店訂單編號、
+	 * 付款方式、回呼時間、訊息，以及門市與出貨資料（extract_store_detail() 一定帶 provider 與 updated_at，
+	 * 所以沒有門市的通知也會記 newebpay_store 與 shipping，同 1.1.0 以前）。Core 接受這份通知才寫（見 handle()）。
+	 *
+	 * @param array<string,string> $store_detail
+	 * @return array<string,mixed>
+	 */
+	private static function notice_detail_fields( string $trade_no, string $status, string $merchant_order_no, string $payment_type, array $payload, array $store_detail ): array {
+		$fields = [
+			self::META_TRADE_NO    => $trade_no,
+			self::META_LAST_STATUS => $status,
+		];
+		if ( '' !== $merchant_order_no ) {
+			$fields['newebpay_merchant_order_no'] = $merchant_order_no;
+		}
+		$fields['newebpay_payment_type']   = $payment_type;
+		$fields['newebpay_callback_at']    = current_time( 'mysql' );
+		$fields['newebpay_status_message'] = (string) ( $payload['Message'] ?? '' );
+		if ( ! empty( $store_detail ) ) {
+			$fields['newebpay_store'] = $store_detail;
+			$fields['shipping']       = self::store_detail_to_shipping( $store_detail );
+		}
+		return $fields;
+	}
+
+	/**
+	 * 這份通知要寫的訂單欄：超商門市與物流單號（有值才寫）。欄名是程式內常數。
+	 *
+	 * @param array<string,string> $store_detail
+	 * @return array<string,string>
+	 */
+	private static function notice_columns( array $store_detail ): array {
+		$columns = [];
+		foreach ( [ 'cvs_store_id' => 'store_id', 'cvs_store_name' => 'store_name', 'cvs_store_addr' => 'store_address', 'tracking_number' => 'lgs_no' ] as $column => $key ) {
+			if ( ! empty( $store_detail[ $key ] ) ) {
+				$columns[ $column ] = (string) $store_detail[ $key ];
+			}
+		}
+		return $columns;
+	}
+
+	/**
+	 * 把這份通知的鍵套到最新明細上。覆寫＝Core 這一次轉了狀態；只補空白＝Core 冪等，已有值（不是 null、空字串、空陣列）的鍵不動，
+	 * 出貨資料（shipping）只補還沒有的子鍵。
+	 *
+	 * @param array<string,mixed> $detail
+	 * @param array<string,mixed> $fields notice_detail_fields() 的結果
+	 * @return array<string,mixed>
+	 */
+	private static function apply_notice_fields( array $detail, array $fields, bool $fill_only ): array {
+		foreach ( $fields as $key => $value ) {
+			if ( 'shipping' === $key ) {
+				$current            = is_array( $detail['shipping'] ?? null ) ? $detail['shipping'] : [];
+				$detail['shipping'] = $fill_only ? $current + $value : array_merge( $current, $value );
+				continue;
+			}
+			$existing = $detail[ $key ] ?? null;
+			if ( $fill_only && null !== $existing && '' !== $existing && [] !== $existing ) {
+				continue;
+			}
+			$detail[ $key ] = $value;
+		}
+		return $detail;
+	}
+
+	private static function offline_action_key( string $mapped, string $trade_no, string $legacy_action_key ): string {
+		return 'v2|' . $mapped . '|' . ( '' !== $trade_no ? $trade_no : $legacy_action_key );
+	}
+
+	private static function offline_action_matches(
+		object $order,
+		array $existing_detail,
+		string $mapped,
+		string $payment_type,
+		string $trade_no,
+		string $stored_action,
+		string $action_key,
+		string $legacy_action_key
+	): bool {
+		$completed = '' !== $trade_no && (
+			$trade_no === ( $existing_detail[ self::META_COMPLETED_TRADE ] ?? null )
+			|| self::has_legacy_paid_evidence( $order, $existing_detail, $payment_type, $trade_no, $stored_action )
+		);
+		if ( 'paid' === $mapped ) {
+			return $completed;
+		}
+
+		// 延遲的取號通知不得覆蓋同筆已收款的標記。
+		return $completed || $stored_action === $action_key || $stored_action === $legacy_action_key;
+	}
+
+	private static function has_legacy_paid_evidence(
+		object $order,
+		array $detail,
+		string $payment_type,
+		string $trade_no,
+		string $stored_action
+	): bool {
+		$legacy = explode( '|', $stored_action, 4 );
+		// 舊版以外層 SUCCESS 補內層狀態。無付款時間的 SUCCESS 可能來自取號。
+		if ( 4 !== count( $legacy ) || 'SUCCESS' !== $legacy[0] || $trade_no !== $legacy[2]
+			|| ( '' === $legacy[3] && ! in_array( $legacy[1], [ '1', 'PAID' ], true ) )
+		) {
+			return false;
+		}
+
+		$expected_gateway = match ( $payment_type ) {
+			'VACC'    => 'ys_ec_newebpay_atm',
+			'CVS'     => 'ys_ec_newebpay_cvs',
+			'BARCODE' => 'ys_ec_newebpay_barcode',
+		};
+		if ( $expected_gateway !== ( $order->gateway_id ?? null )
+			|| $payment_type !== ( $detail['newebpay_payment_type'] ?? null )
+			|| self::canonical_payment_type( $payment_type, $expected_gateway ) !== ( $detail['payment_type'] ?? null )
+			|| $trade_no !== ( $detail['trade_no'] ?? null )
+			|| $trade_no !== ( $detail['gateway_trade_no'] ?? null )
+		) {
+			return false;
+		}
+
+		// 舊鍵先於付款寫入。須另有核心保存的同筆付款成功備註，才能略過重送。
+		$core_detail = YSPaymentDetailDTO::from_legacy_array( $detail, $expected_gateway );
+		$expected_note = sprintf( '付款成功 — 方式: %s, 交易編號: %s', $core_detail->get_payment_label(), $trade_no );
+		$notes = $detail['notes'] ?? null;
+		foreach ( is_array( $notes ) ? $notes : [] as $note ) {
+			if ( is_array( $note ) && 'success' === ( $note['type'] ?? null ) && is_string( $note['note'] ?? null )
+				&& $expected_note === explode( ', 授權碼: ', $note['note'], 2 )[0]
+			) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	private static function map_status( string $status, string $payment_type, string $pay_time, string $trade_status ): string {
 		if ( 'SUCCESS' !== $status ) {
 			return 'failed';
 		}
 
-		$is_offline = in_array( $payment_type, [ 'VACC', 'CVS', 'BARCODE' ], true );
+		$is_offline = in_array( $payment_type, self::OFFLINE_PAYMENT_TYPES, true );
 		$is_paid    = '' !== $pay_time || in_array( (string) $trade_status, [ '1', 'SUCCESS', 'PAID' ], true );
 
 		if ( $is_offline && ! $is_paid ) {
@@ -335,47 +947,57 @@ final class YSNewebpayWebhookHandler {
 	}
 
 	/**
-	 * payment_detail 的 CAS mutator 寫入（R14：跨 repo writer ownership 統一）
+	 * payment_detail 的 CAS mutator 寫入（跨 repo 統一 writer ownership）
 	 *
-	 * fresh read（穿透模型層快取）→ mutator 重算 → 真 CAS（WHERE payment_detail=
-	 * 舊 raw、NULL 用 IS NULL）→ 落敗重讀重放（bounded retry）。同值＝合法冪等
-	 * no-op（同值 UPDATE 回 0 不得誤判競爭）；SQL 失敗（false）不重試。
-	 * 附帶欄位（gateway_trade_no／CVS）同語句 SET；欄名為程式內常數非外部輸入。
+	 * fresh read（穿透模型層快取）→ mutator 重算 → 真 CAS（WHERE CAST(payment_detail AS BINARY)=
+	 * CAST(舊 raw AS BINARY)、NULL 用 IS NULL）→ 落敗重讀重放（bounded retry）。同值（位元組相同，
+	 * 或有效 JSON 陣列解碼後相同）＝合法冪等 no-op（同值 UPDATE 回 0 不得誤判競爭）；SQL 失敗（false）不重試。
+	 * 附帶欄位（Core 證實後的付款號碼；沒交給 Core 寫的門市、物流單號）同語句 SET；欄名為程式內常數非外部輸入。
+	 * 附帶欄位可給 Closure：每一輪用最新訂單列決定這一句要寫哪些欄（例如只補還沒記交易編號的付款號碼）。
+	 *
+	 * mutator 收到最新明細與最新訂單列；回 null＝不寫（付款嘗試已換或已有人寫過），回 'aborted'。
+	 *
+	 * @param array<string,string>|\Closure(object):array<string,string> $also_fields
+	 * @return string 'written'（已寫或同值）｜'aborted'（mutator 拒寫）｜'failed'（找不到單、SQL 失敗或競爭用盡）
 	 */
-	private static function cas_update_payment_detail( int $order_id, callable $mutator, array $also_fields = [] ): bool {
+	private static function cas_update_payment_detail( int $order_id, callable $mutator, array|\Closure $also_fields = [] ): string {
 		global $wpdb;
 		$table = $wpdb->prefix . 'ys_ec_orders';
 		for ( $i = 0; $i < 3; $i++ ) {
-			if ( method_exists( YSOrder::class, 'forget' ) ) {
+			if ( is_callable( [ YSOrder::class, 'forget' ] ) ) {
 				YSOrder::forget( $order_id );
 			}
 			$fresh = YSOrder::find( $order_id );
 			if ( ! $fresh ) {
-				return false;
+				return self::CAS_FAILED;
 			}
-			$old_raw = $fresh->payment_detail;
-			$detail  = json_decode( (string) ( $old_raw ?? '{}' ), true );
+			$old_raw            = $fresh->payment_detail;
+			$detail             = json_decode( (string) ( $old_raw ?? '{}' ), true );
+			$old_is_valid_array = null !== $old_raw && JSON_ERROR_NONE === json_last_error() && is_array( $detail );
 			if ( ! is_array( $detail ) ) {
 				$detail = [];
 			}
-			$mutated = $mutator( $detail );
+			$mutated = $mutator( $detail, $fresh );
 			if ( null === $mutated ) {
-				return true;
+				return self::CAS_ABORTED;
 			}
+			$columns    = $also_fields instanceof \Closure ? $also_fields( $fresh ) : $also_fields;
 			$new_raw    = wp_json_encode( $mutated );
 			$alsos_same = true;
-			foreach ( $also_fields as $column => $value ) {
+			foreach ( $columns as $column => $value ) {
 				if ( (string) ( $fresh->{$column} ?? '' ) !== (string) $value ) {
 					$alsos_same = false;
 					break;
 				}
 			}
-			if ( $new_raw === $old_raw && $alsos_same ) {
-				return true; // 目標值已達＝冪等 no-op
+			// MySQL 原生 JSON 讀回的是正規化文字（鍵重排、加空白），與外掛編碼的位元組不同；
+			// 有效 JSON 陣列解碼後相同也算目標值已達。NULL 與無效 JSON 不走這條，仍實際寫成有效 JSON。
+			if ( $alsos_same && ( $new_raw === $old_raw || ( $old_is_valid_array && $mutated === $detail ) ) ) {
+				return self::CAS_WRITTEN; // 目標值已達＝冪等 no-op
 			}
 			$sets   = [ 'payment_detail = %s' ];
 			$values = [ $new_raw ];
-			foreach ( $also_fields as $column => $value ) {
+			foreach ( $columns as $column => $value ) {
 				$sets[]   = "`{$column}` = %s";
 				$values[] = (string) $value;
 			}
@@ -383,22 +1005,24 @@ final class YSNewebpayWebhookHandler {
 			if ( null === $old_raw ) {
 				$sql = "UPDATE {$table} SET " . implode( ', ', $sets ) . ' WHERE id = %d AND payment_detail IS NULL';
 			} else {
-				$sql      = "UPDATE {$table} SET " . implode( ', ', $sets ) . ' WHERE id = %d AND payment_detail = %s';
+				// 兩種資料庫都能用的精確比對：MySQL 原生 JSON 欄直接和字串參數比永遠不等（字串被當成 JSON 字串純量），
+				// 兩邊轉成位元組後比的是讀回來的同一段文字；MariaDB 的 JSON 是 LONGTEXT，結果與逐字比相同。
+				$sql      = "UPDATE {$table} SET " . implode( ', ', $sets ) . ' WHERE id = %d AND CAST(payment_detail AS BINARY) = CAST(%s AS BINARY)';
 				$values[] = (string) $old_raw;
 			}
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.NotPrepared
 			$updated = $wpdb->query( $wpdb->prepare( $sql, ...$values ) );
 			if ( false === $updated ) {
-				return false; // SQL 失敗（≠CAS 落敗）
+				return self::CAS_FAILED; // SQL 失敗（≠CAS 落敗）
 			}
 			if ( 1 === (int) $updated ) {
-				if ( method_exists( YSOrder::class, 'forget' ) ) {
+				if ( is_callable( [ YSOrder::class, 'forget' ] ) ) {
 					YSOrder::forget( $order_id );
 				}
-				return true;
+				return self::CAS_WRITTEN;
 			}
 			// 0 rows＝CAS 落敗（期間被改寫）→ 重讀重放
 		}
-		return false;
+		return self::CAS_FAILED;
 	}
 }

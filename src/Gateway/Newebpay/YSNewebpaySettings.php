@@ -2,8 +2,13 @@
 
 namespace YangSheep\YSCartNewebpay\Gateway\Newebpay;
 
+use YangSheep\Ecommerce\Admin\Partials\YSAdminNoticePartial;
 use YangSheep\Ecommerce\Admin\YSAdminApp;
+use YangSheep\Ecommerce\Admin\YSAdminAssets;
+use YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState;
+use YangSheep\Ecommerce\Services\Checkout\YSCheckoutAllowlistMerge;
 use YangSheep\Ecommerce\Utils\YSCrypto;
+use YangSheep\Ecommerce\Utils\YSLogger;
 use YangSheep\Ecommerce\YSEcommerce;
 use YangSheep\YSCartNewebpay\Plugin;
 
@@ -11,6 +16,11 @@ defined( 'ABSPATH' ) || exit;
 
 final class YSNewebpaySettings {
 	private const NONCE_ACTION = 'ys_ec_newebpay_save_settings';
+	/** API 分頁關閉藍新並存檔後，導到 YS CART 供應商管理頁時帶的參數（見 handle_save()、render_disabled_notice()）。 */
+	private const DISABLED_NOTICE_ARG = 'ys_ec_newebpay_disabled';
+	private const PROVIDERS_PAGE      = 'ys-ec-providers';
+	public const PAYMENT_SNAPSHOT_FIELD  = 'ys_ec_newebpay_payment_snapshot';
+	public const SHIPPING_SNAPSHOT_FIELD = 'ys_ec_newebpay_shipping_snapshot';
 
 	public const TABS = [
 		'api'         => 'API 設定',
@@ -71,12 +81,52 @@ final class YSNewebpaySettings {
 	];
 
 	public static function register(): void {
+		add_filter( 'ys_ec_admin_kh_addon_routes', [ __CLASS__, 'khamba_routes' ] );
 		add_action( 'admin_post_ys_ec_newebpay_save_settings', [ __CLASS__, 'handle_save' ] );
 		add_action( 'admin_enqueue_scripts', [ __CLASS__, 'enqueue_assets' ] );
+		add_action( 'admin_notices', [ __CLASS__, 'render_disabled_notice' ] );
+	}
+
+	/**
+	 * API 分頁關閉藍新並存檔後，handle_save() 導到 YS CART 的供應商管理頁（藍新設定頁只在啟用時註冊，導回那頁會是
+	 * 「沒有存取權限」）。YS CART 的供應商切換只帶 ys_ec_provider_updated=1、不印通知，所以「已儲存」由這裡在那一頁印。
+	 * 掛 admin_notices、帶 WordPress 通知外框，讓 YS CART 的通知搬移規則收進頁內（同 YS CART 的 YSPaymentListBadNotice）。
+	 */
+	public static function render_disabled_notice(): void {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+		$page = isset( $_GET['page'] ) && is_string( $_GET['page'] ) ? sanitize_key( wp_unslash( $_GET['page'] ) ) : '';
+		$flag = isset( $_GET[ self::DISABLED_NOTICE_ARG ] ) && is_string( $_GET[ self::DISABLED_NOTICE_ARG ] )
+			? sanitize_key( wp_unslash( $_GET[ self::DISABLED_NOTICE_ARG ] ) )
+			: '';
+		if ( self::PROVIDERS_PAGE !== $page || '1' !== $flag ) {
+			return;
+		}
+
+		$message = __( '藍新設定已儲存，藍新已停用。', 'ys-cart-newebpay' );
+		// 中央通知元件會自己跳脫文字；原生通知照原樣輸出，要先跳脫。
+		if ( class_exists( YSAdminNoticePartial::class ) ) {
+			YSAdminNoticePartial::render( [
+				'tone'            => 'success',
+				'text'            => $message,
+				'wp_admin_notice' => true,
+				'attrs'           => [ 'role' => 'status' ],
+			] );
+		} elseif ( function_exists( 'wp_admin_notice' ) ) {
+			wp_admin_notice( esc_html( $message ), [ 'type' => 'success' ] );
+		}
+	}
+
+	/** 只宣告供應商設定頁；舊核心忽略這個篩選器。 */
+	public static function khamba_routes( $routes ): array {
+		$routes = is_array( $routes ) ? $routes : [];
+		$routes['ys-provider-newebpay'] = [ '' ];
+		return $routes;
 	}
 
 	public static function enqueue_assets( string $hook ): void {
-		$page = isset( $_GET['page'] ) ? sanitize_text_field( wp_unslash( (string) $_GET['page'] ) ) : '';
+		$page = isset( $_GET['page'] ) && is_string( $_GET['page'] ) ? sanitize_text_field( wp_unslash( $_GET['page'] ) ) : '';
 		if ( false === strpos( $hook, 'ys-ec-newebpay' )
 			&& false === strpos( $hook, 'ys-ecommerce-newebpay' )
 			&& false === strpos( $hook, 'ys-provider-newebpay' )
@@ -201,21 +251,38 @@ final class YSNewebpaySettings {
 		$settings['hash_iv']         = '';
 		$settings['logistics']       = [];
 
-		foreach ( self::PAYMENT_METHOD_IDS as $alias => $method_id ) {
-			if ( class_exists( '\YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState' ) ) {
-				$settings[ $alias ] = \YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState::is_method_enabled( 'payment', $method_id, Plugin::manifest() ) ? '1' : '0';
+		$has_lifecycle = self::has_lifecycle_method_writer() && method_exists( YSProviderLifecycleState::class, 'get_methods_state' );
+		if ( $has_lifecycle ) {
+			// 此表單編輯方法層。供應商或能力暫停時，仍顯示店家原先設定的開關。
+			$state = YSProviderLifecycleState::get_methods_state( 'payment' );
+			$checked_aliases = [];
+			foreach ( self::PAYMENT_METHOD_IDS as $alias => $method_id ) {
+				$enabled = self::method_layer_enabled( $state, $method_id );
+				$settings[ $alias ] = $enabled ? '1' : '0';
+				if ( $enabled ) {
+					$checked_aliases[] = $alias;
+				}
 			}
+			$settings['payment_snapshot'] = implode( ',', $checked_aliases );
 		}
 
+		$shipping_state = $has_lifecycle ? YSProviderLifecycleState::get_methods_state( 'shipping' ) : [];
+		$checked_shipping = [];
 		foreach ( self::LOGISTICS_METHODS as $method_id => $label ) {
-			$enabled = class_exists( '\YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState' )
-				? \YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState::is_method_enabled( 'shipping', $method_id, Plugin::manifest() )
+			$enabled = $has_lifecycle
+				? self::method_layer_enabled( $shipping_state, $method_id )
 				: '1' === (string) $ec->get_setting( 'shipping_' . $method_id . '_enabled', '0' );
 
 			$settings['logistics'][ $method_id ] = [
 				'label'   => $label,
 				'enabled' => $enabled ? '1' : '0',
 			];
+			if ( $enabled ) {
+				$checked_shipping[] = $method_id;
+			}
+		}
+		if ( $has_lifecycle ) {
+			$settings['shipping_snapshot'] = implode( ',', $checked_shipping );
 		}
 
 		return $settings;
@@ -229,80 +296,60 @@ final class YSNewebpaySettings {
 		check_admin_referer( self::NONCE_ACTION );
 
 		$ec  = YSEcommerce::get_instance();
-		$tab = self::sanitize_tab( (string) wp_unslash( $_POST['ys_ec_newebpay_tab'] ?? 'api' ) );
+		$tab = self::sanitize_tab( isset( $_POST['ys_ec_newebpay_tab'] ) && is_string( $_POST['ys_ec_newebpay_tab'] ) ? wp_unslash( $_POST['ys_ec_newebpay_tab'] ) : 'api' );
+		$saved = true;
 
 		switch ( $tab ) {
 			case 'api':
-				foreach ( [ 'enabled', 'test_mode' ] as $alias ) {
-					$key = self::SETTING_KEYS[ $alias ];
-					$ec->update_setting( $key, isset( $_POST[ $key ] ) ? '1' : '0' );
+				// 先寫供應商開關。核心沒寫成時，這次的測試模式、商店代號與金鑰都不寫。
+				$saved = self::save_provider_enabled( isset( $_POST[ self::SETTING_KEYS['enabled'] ] ) );
+				if ( ! $saved ) {
+					break;
 				}
-				self::sync_provider_lifecycle( isset( $_POST[ self::SETTING_KEYS['enabled'] ] ) );
+				$key = self::SETTING_KEYS['test_mode'];
+				$ec->update_setting( $key, isset( $_POST[ $key ] ) ? '1' : '0' );
 
-				$merchant_id = sanitize_text_field( wp_unslash( (string) ( $_POST[ self::SETTING_KEYS['merchant_id'] ] ?? '' ) ) );
-				$ec->update_setting( self::SETTING_KEYS['merchant_id'], mb_substr( $merchant_id, 0, 20 ) );
+				// 欄位不是字串（例如被送成陣列）時當作沒送：不寫這一欄，也不出轉型警告。
+				$key = self::SETTING_KEYS['merchant_id'];
+				if ( isset( $_POST[ $key ] ) && is_string( $_POST[ $key ] ) ) {
+					$merchant_id = sanitize_text_field( wp_unslash( $_POST[ $key ] ) );
+					$ec->update_setting( $key, mb_substr( $merchant_id, 0, 20 ) );
+				}
 
-				$hash_key = sanitize_text_field( wp_unslash( (string) ( $_POST[ self::SETTING_KEYS['hash_key'] ] ?? '' ) ) );
+				$key      = self::SETTING_KEYS['hash_key'];
+				$hash_key = isset( $_POST[ $key ] ) && is_string( $_POST[ $key ] ) ? sanitize_text_field( wp_unslash( $_POST[ $key ] ) ) : '';
 				if ( '' !== $hash_key ) {
 					$ec->update_setting( self::SETTING_KEYS['hash_key'], YSCrypto::encrypt_for_storage( $hash_key ) );
 				}
 
-				$hash_iv = sanitize_text_field( wp_unslash( (string) ( $_POST[ self::SETTING_KEYS['hash_iv'] ] ?? '' ) ) );
+				$key     = self::SETTING_KEYS['hash_iv'];
+				$hash_iv = isset( $_POST[ $key ] ) && is_string( $_POST[ $key ] ) ? sanitize_text_field( wp_unslash( $_POST[ $key ] ) ) : '';
 				if ( '' !== $hash_iv ) {
 					$ec->update_setting( self::SETTING_KEYS['hash_iv'], YSCrypto::encrypt_for_storage( $hash_iv ) );
 				}
 				break;
 
 			case 'payment':
-				$selected = [];
-				foreach ( array_keys( self::PAYMENT_METHOD_IDS ) as $alias ) {
-					$key     = self::SETTING_KEYS[ $alias ];
-					$enabled = isset( $_POST[ $key ] );
-					$ec->update_setting( $key, $enabled ? '1' : '0' );
-					if ( $enabled ) {
-						$selected[] = self::PAYMENT_METHOD_IDS[ $alias ];
-					}
-				}
-				self::sync_lifecycle_methods( 'payment', self::PAYMENT_METHOD_IDS, $selected );
-
-				$trade_limit = absint( wp_unslash( (string) ( $_POST[ self::SETTING_KEYS['trade_limit'] ] ?? '0' ) ) );
-				$ec->update_setting( self::SETTING_KEYS['trade_limit'], (string) min( $trade_limit, 9999999 ) );
-
-				foreach ( [ 'atm_expire_days', 'cvs_expire_days', 'bar_expire_days' ] as $alias ) {
-					$value = absint( wp_unslash( (string) ( $_POST[ self::SETTING_KEYS[ $alias ] ] ?? self::default_for( $alias ) ) ) );
-					if ( $value < 1 || $value > 180 ) {
-						$value = (int) self::default_for( $alias );
-					}
-					$ec->update_setting( self::SETTING_KEYS[ $alias ], (string) $value );
-				}
+				// 分期開關在另一個表單。交易上限與付款期限目前也沒有表單欄位。
+				$saved = self::save_tab_methods( 'payment', array_diff_key( self::PAYMENT_METHOD_IDS, [ 'inst_enabled' => true ] ) );
 				break;
 
 			case 'shipping':
-				$selected = [];
-				foreach ( self::LOGISTICS_METHODS as $method_id => $label ) {
-					unset( $label );
-					$field   = 'shipping_' . $method_id . '_enabled';
-					$enabled = isset( $_POST[ $field ] );
-					$ec->update_setting( $field, $enabled ? '1' : '0' );
-					if ( $enabled ) {
-						$selected[] = $method_id;
-					}
-				}
-				self::sync_lifecycle_methods( 'shipping', self::LOGISTICS_METHODS, $selected );
+				$method_ids = array_keys( self::LOGISTICS_METHODS );
+				$saved = self::save_tab_methods( 'shipping', array_combine( $method_ids, $method_ids ) );
 				break;
 
 			case 'installment':
-				$key = self::SETTING_KEYS['inst_enabled'];
-				$ec->update_setting( $key, isset( $_POST[ $key ] ) ? '1' : '0' );
-				self::sync_lifecycle_methods(
-					'payment',
-					[ 'inst_enabled' => self::PAYMENT_METHOD_IDS['inst_enabled'] ],
-					isset( $_POST[ $key ] ) ? [ self::PAYMENT_METHOD_IDS['inst_enabled'] ] : []
-				);
-
-				$inst_flag = sanitize_text_field( wp_unslash( (string) ( $_POST[ self::SETTING_KEYS['inst_flag'] ] ?? '3,6,12' ) ) );
-				$inst_flag = preg_replace( '/[^0-9,]/', '', $inst_flag ) ?: '3,6,12';
-				$ec->update_setting( self::SETTING_KEYS['inst_flag'], mb_substr( $inst_flag, 0, 64 ) );
+				$saved = self::save_tab_methods( 'payment', [ 'inst_enabled' => self::PAYMENT_METHOD_IDS['inst_enabled'] ] );
+				if ( ! $saved ) {
+					break;
+				}
+				$key = self::SETTING_KEYS['inst_flag'];
+				if ( isset( $_POST[ $key ] ) && is_string( $_POST[ $key ] ) ) {
+					$inst_flag = sanitize_text_field( wp_unslash( $_POST[ $key ] ) );
+					$inst_flag = preg_replace( '/[^0-9,]/', '', $inst_flag ) ?: '3,6,12';
+					$ec->update_setting( $key, mb_substr( $inst_flag, 0, 64 ) );
+				}
 				break;
 
 			case 'log':
@@ -312,15 +359,22 @@ final class YSNewebpaySettings {
 		}
 
 		$redirect = wp_get_referer() ?: admin_url( 'admin.php?page=ys-provider-newebpay' );
-		wp_safe_redirect(
-			add_query_arg(
-				[
-					'tab'   => $tab,
-					'saved' => '1',
-				],
-				$redirect
-			)
-		);
+		$args     = [
+			'tab'   => $tab,
+			'saved' => $saved ? '1' : '0',
+		];
+		if ( 'api' === $tab && $saved && ! isset( $_POST[ self::SETTING_KEYS['enabled'] ] ) && self::has_provider_lifecycle() ) {
+			// 這次存檔關閉（或維持關閉）藍新：有供應商生命週期的 YS CART 只為啟用中的供應商註冊設定頁
+			// （YSProviderLifecycleRegistry::enabled_admin_pages()），導回藍新設定頁會是「沒有存取權限」。
+			// 照 YS CART 供應商切換的作法導到供應商管理頁、帶 ys_ec_provider_updated=1；「已儲存」由 render_disabled_notice() 印。
+			// 沒有生命週期的舊 YS CART 開關只存在本外掛設定裡、不影響設定頁註冊，照原本導回設定頁。
+			$redirect = admin_url( 'admin.php?page=' . self::PROVIDERS_PAGE );
+			$args     = [
+				'ys_ec_provider_updated'  => '1',
+				self::DISABLED_NOTICE_ARG => '1',
+			];
+		}
+		wp_safe_redirect( add_query_arg( $args, $redirect ) );
 		exit;
 	}
 
@@ -333,10 +387,17 @@ final class YSNewebpaySettings {
 		$hash_key_is_set     = (bool) ( $settings['hash_key_is_set'] ?? false );
 		$hash_iv_is_set      = (bool) ( $settings['hash_iv_is_set'] ?? false );
 		$nonce_action        = self::NONCE_ACTION;
-		$tab                 = self::sanitize_tab( (string) ( $_GET['tab'] ?? 'api' ) );
+		$tab                 = self::sanitize_tab( isset( $_GET['tab'] ) && is_string( $_GET['tab'] ) ? $_GET['tab'] : 'api' );
+		$snapshot_fields     = array_filter( match ( $tab ) {
+			'payment', 'installment' => [ self::PAYMENT_SNAPSHOT_FIELD => $settings['payment_snapshot'] ?? null ],
+			'shipping'              => [ self::SHIPPING_SNAPSHOT_FIELD => $settings['shipping_snapshot'] ?? null ],
+			default                 => [],
+		}, 'is_string' );
 		$tabs                = self::TABS;
 		$page_url            = admin_url( 'admin.php?page=ys-provider-newebpay' );
-		$saved               = ( isset( $_GET['saved'] ) && '1' === (string) $_GET['saved'] ) || isset( $_GET['ys_ec_newebpay_saved'] );
+		$save_status         = isset( $_GET['saved'] ) && is_string( $_GET['saved'] ) ? sanitize_key( wp_unslash( $_GET['saved'] ) ) : null;
+		$save_failed         = '0' === $save_status;
+		$saved               = ! $save_failed && ( '1' === $save_status || isset( $_GET['ys_ec_newebpay_saved'] ) );
 		$notify_url          = YSNewebpayCallbackControllerProxy::notify_url();
 		$return_url          = YSNewebpayCallbackControllerProxy::return_url();
 		$store_callback_url  = rest_url( 'ys-ecommerce/v1/newebpay/store-callback' );
@@ -346,7 +407,22 @@ final class YSNewebpaySettings {
 			YSAdminApp::open( '藍新 NewebPay 設定', '金物流 / 藍新' );
 		}
 
+		if ( $save_failed ) {
+			$message = 'api' === $tab
+				? __( '未能儲存藍新啟用狀態，這次的 API 設定都沒有儲存。請重新載入本頁後再試。', 'ys-cart-newebpay' )
+				: __( '未能儲存藍新付款或物流方式。請重新載入本頁後再試。', 'ys-cart-newebpay' );
+			// 中央通知元件會自己跳脫文字；原生通知照原樣輸出，要先跳脫。
+			if ( class_exists( YSAdminNoticePartial::class ) ) {
+				YSAdminNoticePartial::render( [ 'tone' => 'danger', 'text' => $message ] );
+			} elseif ( function_exists( 'wp_admin_notice' ) ) {
+				wp_admin_notice( esc_html( $message ), [ 'type' => 'error' ] );
+			}
+		}
+
 		$template = dirname( __DIR__, 3 ) . '/templates/admin/gateways/newebpay-settings.php';
+		if ( method_exists( YSAdminAssets::class, 'is_rebuilt_request' ) && YSAdminAssets::is_rebuilt_request() ) {
+			$template = dirname( __DIR__, 3 ) . '/templates/admin/gateways/newebpay-settings-kh.php';
+		}
 		if ( is_readable( $template ) ) {
 			include $template;
 		} else {
@@ -368,64 +444,155 @@ final class YSNewebpaySettings {
 	}
 
 	private static function is_provider_enabled(): bool {
-		if ( class_exists( '\YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState' ) ) {
-			return \YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState::is_provider_enabled( 'ys_newebpay', Plugin::manifest() );
+		if ( method_exists( YSProviderLifecycleState::class, 'is_provider_enabled' ) ) {
+			return YSProviderLifecycleState::is_provider_enabled( 'ys_newebpay', Plugin::manifest() );
 		}
 
 		return self::is_global_enabled();
 	}
 
-	private static function sync_provider_lifecycle( bool $enabled ): void {
-		if ( ! class_exists( '\YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState' ) ) {
-			return;
-		}
-
-		\YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState::set_provider_enabled( 'ys_newebpay', $enabled, Plugin::manifest() );
+	/** YS CART 有供應商生命週期開關（讀與寫都有）時回 true；save_provider_enabled() 用同一個判斷決定開關寫到哪裡。 */
+	private static function has_provider_lifecycle(): bool {
+		return method_exists( YSProviderLifecycleState::class, 'set_provider_enabled' )
+			&& method_exists( YSProviderLifecycleState::class, 'is_provider_enabled' );
 	}
 
-	/**
-	 * @param array<string,string> $owned_ids_by_alias
-	 * @param array<int,string>   $selected_ids
-	 */
-	private static function sync_lifecycle_methods( string $domain, array $owned_ids_by_alias, array $selected_ids ): void {
-		if ( ! class_exists( '\YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState' ) ) {
+	/** 核心回失敗，或舊核心讀回不是這次送出的值時回 false。 */
+	private static function save_provider_enabled( bool $enabled ): bool {
+		if ( ! self::has_provider_lifecycle() ) {
+			YSEcommerce::get_instance()->update_setting( self::SETTING_KEYS['enabled'], $enabled ? '1' : '0' );
+			return true;
+		}
+
+		$manifest = Plugin::manifest();
+		// 原值未變時略過核心初始化，避免填入店家這次沒有設定的方法。
+		if ( $enabled === YSProviderLifecycleState::is_provider_enabled( 'ys_newebpay', $manifest, true ) ) {
+			return true;
+		}
+
+		$result = YSProviderLifecycleState::set_provider_enabled( 'ys_newebpay', $enabled, $manifest );
+		if ( null !== $result ) {
+			return true === $result;
+		}
+
+		// 舊版回 void，只有以 fresh 讀回證明開關已落地，才繼續存其他 API 設定。
+		return $enabled === YSProviderLifecycleState::is_provider_enabled( 'ys_newebpay', $manifest, true );
+	}
+
+	/** @param array<string,mixed> $state */
+	private static function method_layer_enabled( array $state, string $method_id ): bool {
+		$value = $state[ $method_id ]['enabled'] ?? false;
+		return is_scalar( $value ) && YSProviderLifecycleState::truthy( $value );
+	}
+
+	private static function has_lifecycle_method_writer(): bool {
+		return method_exists( YSProviderLifecycleState::class, 'set_provider_methods_enabled' )
+			|| method_exists( YSProviderLifecycleState::class, 'update_methods_state' );
+	}
+
+	/** @param array<string,string> $method_ids 本分頁的開關對應方式 ID */
+	private static function save_tab_methods( string $domain, array $method_ids ): bool {
+		$is_payment = 'payment' === $domain;
+		$has_lifecycle = self::has_lifecycle_method_writer();
+		$initial = [];
+		if ( $has_lifecycle ) {
+			$snapshot_field = $is_payment ? self::PAYMENT_SNAPSHOT_FIELD : self::SHIPPING_SNAPSHOT_FIELD;
+			$snapshot = $_POST[ $snapshot_field ] ?? null;
+			if ( ! is_string( $snapshot ) ) {
+				wp_die(
+					esc_html__( '表單已過期，這次的變更尚未儲存，請重新載入藍新設定頁後再儲存。', 'ys-cart-newebpay' ),
+					'',
+					[
+						'response'  => 400,
+						'link_url'  => admin_url( 'admin.php?page=ys-provider-newebpay' ),
+						'link_text' => esc_html__( '返回藍新設定頁', 'ys-cart-newebpay' ),
+					]
+				);
+				return false;
+			}
+			$initial = explode( ',', wp_unslash( $snapshot ) );
+		}
+
+		$ec = YSEcommerce::get_instance();
+		$changed = [];
+		foreach ( $method_ids as $alias => $method_id ) {
+			$key = $is_payment ? self::SETTING_KEYS[ $alias ] : 'shipping_' . $method_id . '_enabled';
+			$enabled = isset( $_POST[ $key ] );
+			if ( $has_lifecycle ) {
+				if ( $enabled !== in_array( $alias, $initial, true ) ) {
+					$changed[ $method_id ] = $enabled;
+				}
+			} elseif ( $is_payment || $enabled !== ( '1' === (string) $ec->get_setting( $key, '0' ) ) ) {
+				$ec->update_setting( $key, $enabled ? '1' : '0' );
+			}
+		}
+
+		if ( [] === $changed ) {
+			return true;
+		}
+		// 先寫核心方法層。這步失敗時保留原結帳清單及分期頁其他設定。
+		if ( ! self::sync_lifecycle_methods( $domain, $changed ) ) {
+			return false;
+		}
+		if ( $is_payment ) {
+			self::merge_into_checkout_list( array_keys( array_filter( $changed ) ) );
+		}
+		return true;
+	}
+
+	/** @param list<string> $method_ids */
+	private static function merge_into_checkout_list( array $method_ids ): void {
+		if ( ! class_exists( YSCheckoutAllowlistMerge::class ) ) {
 			return;
 		}
 
-		$state        = \YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState::get_methods_state( $domain );
-		$owned_ids    = array_values( array_unique( array_map( 'sanitize_key', array_values( $owned_ids_by_alias ) ) ) );
-		$selected_ids = array_values( array_unique( array_map( 'sanitize_key', $selected_ids ) ) );
-		$order        = 0;
+		$list = 'gateway_enabled_list';
+		foreach ( $method_ids as $method_id ) {
+			$result = YSCheckoutAllowlistMerge::merge( $list, $method_id, false );
+			if ( in_array( $result, YSCheckoutAllowlistMerge::FAILURE_RESULTS, true ) ) {
+				YSLogger::warning( 'newebpay', '藍新付款方式未能加進結帳顯示清單', [ 'list' => $list, 'method' => $method_id, 'result' => $result ] );
+			}
+		}
+	}
 
+	/** @param array<string,bool> $enabled_by_method 本次提交更動的方式 */
+	private static function sync_lifecycle_methods( string $domain, array $enabled_by_method ): bool {
+		if ( method_exists( YSProviderLifecycleState::class, 'set_provider_methods_enabled' ) ) {
+			return YSProviderLifecycleState::set_provider_methods_enabled( $domain, 'ys_newebpay', $enabled_by_method );
+		}
+		if ( ! method_exists( YSProviderLifecycleState::class, 'update_methods_state' )
+			|| ! method_exists( YSProviderLifecycleState::class, 'get_methods_state' ) ) {
+			return false;
+		}
+
+		$state = YSProviderLifecycleState::get_methods_state( $domain, true );
+		$order = 0;
 		foreach ( $state as $row ) {
 			if ( is_array( $row ) && isset( $row['order'] ) ) {
 				$order = max( $order, (int) $row['order'] + 1 );
 			}
 		}
 
-		foreach ( $owned_ids as $method_id ) {
-			if ( '' === $method_id ) {
-				continue;
-			}
-
-			if ( ! isset( $state[ $method_id ] ) || ! is_array( $state[ $method_id ] ) ) {
-				$state[ $method_id ] = [ 'order' => $order++ ];
-			}
-
-			$state[ $method_id ]['enabled']     = in_array( $method_id, $selected_ids, true );
-			$state[ $method_id ]['provider_id'] = 'ys_newebpay';
+		foreach ( $enabled_by_method as $method_id => $enabled ) {
+			$row = is_array( $state[ $method_id ] ?? null ) ? $state[ $method_id ] : [ 'order' => $order++ ];
+			$row['enabled']     = $enabled;
+			$row['provider_id'] = 'ys_newebpay';
+			$state[ $method_id ] = $row;
 		}
 
-		\YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState::update_methods_state( $domain, $state );
-	}
-}
+		$result = YSProviderLifecycleState::update_methods_state( $domain, $state );
+		if ( null !== $result ) {
+			return true === $result;
+		}
 
-final class YSNewebpayCallbackControllerProxy {
-	public static function notify_url(): string {
-		return rest_url( 'ys-ecommerce/v1/newebpay/notify' );
-	}
-
-	public static function return_url(): string {
-		return rest_url( 'ys-ecommerce/v1/newebpay/return' );
+		// 舊版回 void，只有以公開 fresh 讀回證明本次變動才繼續存其他設定。
+		$saved = YSProviderLifecycleState::get_methods_state( $domain, true );
+		foreach ( $enabled_by_method as $method_id => $enabled ) {
+			if ( $enabled !== ( $saved[ $method_id ]['enabled'] ?? null )
+				|| 'ys_newebpay' !== ( $saved[ $method_id ]['provider_id'] ?? null ) ) {
+				return false;
+			}
+		}
+		return true;
 	}
 }
