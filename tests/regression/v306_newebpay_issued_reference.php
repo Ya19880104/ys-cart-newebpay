@@ -57,11 +57,13 @@ namespace {
 	use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayPaymentAttempt as Attempt;
 
 	define( 'ABSPATH', __DIR__ );
+	define( 'YS_ECOMMERCE_TABLE_PREFIX', 'ys_ec_' );
 	$core = getenv( 'YS_CORE_ROOT' );
 	if ( ! is_string( $core ) || ! is_file( $core . '/src/Services/Payment/YSPaymentMerchantTradeNo.php' ) ) {
 		throw new RuntimeException( 'Set YS_CORE_ROOT to the paired core worktree.' );
 	}
 	require $core . '/src/Services/Payment/YSPaymentAttempt.php';
+	require $core . '/src/Services/Payment/YSPaymentDetailJson.php';
 	require $core . '/src/Services/Payment/YSPaymentMerchantTradeNo.php';
 	$src = dirname( __DIR__, 2 ) . '/src/';
 	require $src . 'Gateway/Newebpay/YSNewebpayPaymentAttempt.php';
@@ -89,6 +91,49 @@ namespace {
 	YSPaymentDetailStore::$detail['ys_payment_attempt'] = $attempt( 8, 'operation-1' );
 	$reserve = new ReflectionMethod( $gateway, 'reserve_order_number' );
 	$issue = static fn( string $number = 'EC_31' ): array => $reserve->invoke( $gateway, 8, $number, 100, 'YS8T1234567890' );
+	$wpdb = new class {
+		public string $prefix = 'test_';
+		public bool $ready = true;
+		public string $last_error = '';
+		public bool $writable = true;
+		public bool $readable = true;
+		public array $references = [];
+		private array $args = [];
+		public function prepare( string $sql, mixed ...$args ): string {
+			$this->args = $args;
+			return $sql;
+		}
+		public function query( string $sql ): int|false {
+			if ( ! $this->writable ) {
+				$this->last_error = 'fixture write failed';
+				return false;
+			}
+			if ( ! str_contains( $sql, 'INSERT INTO test_ys_ec_order_payment_reference_index' ) || ! str_contains( $sql, 'WHERE id = %d' ) ) {
+				throw new RuntimeException( 'Reference reservation should use one order ID.' );
+			}
+			[ $provider, $number, $id ] = $this->args;
+			if ( ! YSPaymentMerchantTradeNo::issued( YSPaymentDetailStore::$detail, $provider, $number ) ) {
+				return 0;
+			}
+			$this->references[ $provider . ':' . $number ] ??= $id;
+			return 1;
+		}
+		public function get_results( string $sql ): ?array {
+			if ( ! $this->readable ) {
+				$this->last_error = 'fixture read failed';
+				return null;
+			}
+			if ( ! str_contains( $sql, 'FROM test_ys_ec_order_payment_reference_index' ) || str_contains( $sql, 'JSON_' ) ) {
+				throw new RuntimeException( 'Reference lookup should only use the index.' );
+			}
+			[ $provider, $number ] = $this->args;
+			$id = $this->references[ $provider . ':' . $number ] ?? null;
+			return null === $id ? [] : [ (object) ( [ 'id' => $id, 'payment_detail' => json_encode( YSPaymentDetailStore::$detail ) ] + (array) YSPaymentDetailStore::$row ) ];
+		}
+	};
+	$wpdb->writable = false;
+	$check( 'An index write failure does not release a number for the payment form.', '' === $issue()['number'] );
+	$wpdb->writable = true;
 	$check( 'first actual issue ignores skipped generations and preserves underscore', 'EC_31' === $issue()['number'] );
 	$GLOBALS['fixture_store_prefix'] = 'N';
 	$check( 'same operation preserves saved reference after changing the prefix', 'EC_31' === $issue()['number'] );
@@ -103,24 +148,12 @@ namespace {
 	$check( 'overlong reference selects the former format', [ 'number' => 'YS8T1234567890', 'fallback' => true ] === $issue( $row->order_number ) );
 	$check( 'fallback is persisted for exact callback lookup', YSPaymentMerchantTradeNo::issued( YSPaymentDetailStore::$detail, 'newebpay', 'YS8T1234567890' ) );
 
-	$wpdb = new class {
-		public bool $ready = true;
-		public string $last_error = '';
-		public array $ids = [ 8 ];
-		public function prepare( string $sql, mixed ...$args ): string {
-			if ( ! str_contains( $sql, 'LIMIT 2' ) || ! str_contains( $sql, 'AS BINARY' ) || ! str_contains( $sql, 'JSON_CONTAINS(' ) ) {
-				throw new RuntimeException( 'Lookup must use an exact provider-scoped reference and detect ambiguity.' );
-			}
-			return $sql;
-		}
-		public function get_col( string $sql ): array { return $this->ids; }
-	};
 	$row->payment_detail = json_encode( YSPaymentDetailStore::$detail );
 	YSOrder::$rows[8] = $row;
 	$check( 'original prefix and fallback locate the original row', 'found' === Callback::lookup_order_by_merchant_order_no( 'EC_31' )['status'] && 'found' === Callback::lookup_order_by_merchant_order_no( 'YS8T1234567890' )['status'] );
 	$check( 'stored prior reference cannot match the current attempt', Attempt::RETIRED === Attempt::classify( 8, $row, YSPaymentDetailStore::$detail, 'EC_31' ) );
 	$check( 'there is no matching reference under another case', 'missing' === Callback::lookup_order_by_merchant_order_no( 'ec_31' )['status'] );
-	$wpdb->ids = [ 8, 9 ];
-	$check( 'ambiguous references retain the callback retry outcome', [ 'status' => 'error', 'error' => 'ambiguous_reference' ] === Callback::lookup_order_by_merchant_order_no( 'EC_31' ) );
+	$wpdb->readable = false;
+	$check( 'Reference index read failure retains the callback retry outcome.', 'error' === Callback::lookup_order_by_merchant_order_no( 'EC_31' )['status'] );
 	exit( $failures ? 1 : 0 );
 }

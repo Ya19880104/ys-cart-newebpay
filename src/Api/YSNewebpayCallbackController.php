@@ -290,15 +290,8 @@ final class YSNewebpayCallbackController {
 	}
 
 	/**
-	 * 依商店訂單編號查付款嘗試，分清楚找到、乾淨查無與查單出錯（寫法照 Core 的 YSOrder::find_checked()）。
-	 *
-	 * - 號碼帶訂單 ID（YS{ID}T{秒}）：只讀那一張單，交給付款嘗試歸屬判斷；不得回傳 ID 不同的單。
-	 *   號碼不是那張單目前或先前的藍新嘗試（UNKNOWN）算乾淨查無，帶 order_id_hint。
-	 * - 解析不出訂單 ID 的號碼：本外掛從第一版起發給藍新的號碼一律是 YS{ID}T{秒}，這種號碼不會是本站藍新付款嘗試的號碼，
-	 *   直接算乾淨查無（不帶 order_id_hint），不查資料庫。不查 YS CART 的查找欄（例如 payuni_mer_trade_no）：
-	 *   那些欄位 Core 視為可有可無，有的站的訂單表沒有，查了只會 Unknown column。
-	 * - wpdb 的 ready、last_error 直接讀寫（真 wpdb 都有宣告），不用 ??、isset、property_exists。
-	 *   已知限制（與 Core 的 find_checked() 相同）：query filter 把 SQL 清空時不會留下 last_error，這裡會判成查無。
+	 * 新格式只用核心索引查找，命中後核對實際付款嘗試。沒有索引或查無舊號時，
+	 * 僅用 YS{ID}T{秒} 的訂單 ID 讀取舊單；查單錯誤不能當成查無。
 	 *
 	 * @return array{status:string,order?:object,order_id_hint?:int,error?:string}
 	 */
@@ -308,80 +301,38 @@ final class YSNewebpayCallbackController {
 			return [ 'status' => self::LOOKUP_MISSING, 'order_id_hint' => 0 ];
 		}
 
-		if ( is_callable( [ YSPaymentMerchantTradeNo::class, 'for_issue' ] ) ) {
-			return self::lookup_issued_number( $merchant_order_no );
+		$indexed_core = is_callable( [ YSPaymentMerchantTradeNo::class, 'index_issued_reference' ] );
+		if ( $indexed_core ) {
+			if ( 1 !== preg_match( '/^[A-Za-z0-9_]{1,30}$/D', $merchant_order_no ) ) {
+				return [ 'status' => self::LOOKUP_MISSING, 'order_id_hint' => 0 ];
+			}
+			$indexed = YSPaymentMerchantTradeNo::find_issued_order( 'newebpay', $merchant_order_no );
+			if ( 'found' === $indexed['state'] && is_object( $indexed['order'] ) ) {
+				$order = $indexed['order'];
+				return YSNewebpayPaymentAttempt::UNKNOWN !== self::attempt_of( $order, $merchant_order_no )
+					? [ 'status' => self::LOOKUP_FOUND, 'order' => $order ]
+					: [ 'status' => self::LOOKUP_MISSING, 'order_id_hint' => (int) ( $order->id ?? 0 ) ];
+			}
+			if ( 'missing' !== $indexed['state'] ) {
+				return [ 'status' => self::LOOKUP_ERROR, 'error' => $indexed['error'] ?? 'reference_index_unavailable' ];
+			}
 		}
 
-		if ( ! preg_match( '/^YS(\d+)T\d+$/D', $merchant_order_no, $matches ) ) {
+		if ( 1 !== preg_match( '/^YS(\d+)T\d+$/D', $merchant_order_no, $matches ) ) {
 			return [ 'status' => self::LOOKUP_MISSING, 'order_id_hint' => 0 ];
 		}
-
 		$order_id = (int) $matches[1];
 		$found    = self::find_order_checked( $order_id );
 		if ( self::LOOKUP_FOUND !== $found['status'] ) {
 			return $found + [ 'order_id_hint' => $order_id ];
 		}
-
-		return YSNewebpayPaymentAttempt::UNKNOWN !== self::attempt_of( $found['order'], $merchant_order_no )
-			? $found
-			: [ 'status' => self::LOOKUP_MISSING, 'order_id_hint' => $order_id ];
-	}
-
-	private static function lookup_issued_number( string $number ): array {
-		if ( 1 !== preg_match( '/^[A-Za-z0-9_]{1,30}$/D', $number ) ) {
-			return [ 'status' => self::LOOKUP_MISSING, 'order_id_hint' => 0 ];
+		$order = $found['order'];
+		$raw = $order->payment_detail ?? null;
+		$detail = is_array( $raw ) ? $raw : json_decode( (string) ( $raw ?? '' ), true );
+		if ( $indexed_core && is_array( $detail ) && YSPaymentMerchantTradeNo::issued( $detail, 'newebpay', $merchant_order_no ) ) {
+			return [ 'status' => self::LOOKUP_ERROR, 'error' => 'reference_not_indexed' ];
 		}
-
-		global $wpdb;
-		if ( ! is_object( $wpdb ) || false === $wpdb->ready ) {
-			return [ 'status' => self::LOOKUP_ERROR, 'error' => 'connection_unavailable' ];
-		}
-		$table = YSOrder::table();
-		$json = '(CASE WHEN JSON_VALID(payment_detail) THEN payment_detail ELSE NULL END)';
-		$literal = str_replace( '_', '\\_', $number );
-		$hint = 1 === preg_match( '/^YS(\d+)T\d+$/D', $number, $matches ) ? (int) $matches[1] : 0;
-		$ledger_path = '$._ys_newebpay_late_settlements."' . $number . '"';
-		$wpdb->last_error = '';
-		try {
-			$ids = $wpdb->get_col( $wpdb->prepare(
-				"SELECT id FROM {$table} WHERE (
-					LEFT(COALESCE(NULLIF(gateway_id, ''), payment_method), 15) = 'ys_ec_newebpay_'
-					AND (
-						CAST(JSON_UNQUOTE(JSON_EXTRACT({$json}, '$.newebpay_merchant_order_no')) AS BINARY) = CAST(%s AS BINARY)
-						OR CAST(JSON_UNQUOTE(JSON_EXTRACT({$json}, '$.mer_trade_no')) AS BINARY) = CAST(%s AS BINARY)
-					)
-				) OR JSON_SEARCH({$json}, 'one', %s, NULL, '$.ys_payment_attempt_history[*].fields.newebpay_merchant_order_no') IS NOT NULL
-				OR (id = %d AND JSON_SEARCH({$json}, 'one', %s, NULL, '$.ys_payment_attempt_history[*].fields.mer_trade_no') IS NOT NULL)
-				OR JSON_CONTAINS({$json}, %s, '$._ys_payment_refs') = 1
-				OR JSON_CONTAINS_PATH({$json}, 'one', %s) = 1
-				LIMIT 2",
-				$number,
-				$number,
-				$literal,
-				$hint,
-				$literal,
-				json_encode( [ 'provider' => 'newebpay', 'number' => $number ] ),
-				$ledger_path
-			) );
-		} catch ( \Throwable $error ) {
-			unset( $error );
-			return [ 'status' => self::LOOKUP_ERROR, 'error' => 'lookup_exception' ];
-		}
-		if ( '' !== (string) $wpdb->last_error || ! is_array( $ids ) ) {
-			return [ 'status' => self::LOOKUP_ERROR, 'error' => 'lookup_sql_error' ];
-		}
-		if ( count( $ids ) > 1 ) {
-			return [ 'status' => self::LOOKUP_ERROR, 'error' => 'ambiguous_reference' ];
-		}
-		$order_id = (int) ( $ids[0] ?? 0 );
-		if ( $order_id <= 0 ) {
-			return [ 'status' => self::LOOKUP_MISSING, 'order_id_hint' => $hint ];
-		}
-		$found = self::find_order_checked( $order_id );
-		if ( self::LOOKUP_FOUND !== $found['status'] ) {
-			return $found + [ 'order_id_hint' => $order_id ];
-		}
-		return YSNewebpayPaymentAttempt::UNKNOWN !== self::attempt_of( $found['order'], $number )
+		return $order_id === (int) ( $order->id ?? 0 ) && YSNewebpayPaymentAttempt::UNKNOWN !== self::attempt_of( $order, $merchant_order_no )
 			? $found
 			: [ 'status' => self::LOOKUP_MISSING, 'order_id_hint' => $order_id ];
 	}

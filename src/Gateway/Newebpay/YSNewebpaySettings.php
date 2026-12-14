@@ -5,6 +5,8 @@ namespace YangSheep\YSCartNewebpay\Gateway\Newebpay;
 use YangSheep\Ecommerce\Admin\Partials\YSAdminNoticePartial;
 use YangSheep\Ecommerce\Admin\YSAdminApp;
 use YangSheep\Ecommerce\Admin\YSAdminAssets;
+use YangSheep\Ecommerce\Admin\Partials\YSAdminTextPartial;
+use YangSheep\Ecommerce\Services\Payment\YSPaymentMerchantTradeNo;
 use YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState;
 use YangSheep\Ecommerce\Services\Checkout\YSCheckoutAllowlistMerge;
 use YangSheep\Ecommerce\Utils\YSCrypto;
@@ -416,6 +418,15 @@ final class YSNewebpaySettings {
 				YSAdminNoticePartial::render( [ 'tone' => 'danger', 'text' => $message ] );
 			} elseif ( function_exists( 'wp_admin_notice' ) ) {
 				wp_admin_notice( esc_html( $message ), [ 'type' => 'error' ] );
+			}
+		}
+
+		if ( ! is_callable( [ YSPaymentMerchantTradeNo::class, 'index_issued_reference' ] ) ) {
+			$text = __( '編號統一需要核心 3.0.6，目前沿用舊格式。', 'ys-cart-newebpay' );
+			if ( is_callable( [ YSAdminTextPartial::class, 'render' ] ) ) {
+				YSAdminTextPartial::render( [ 'text' => $text, 'tag' => 'p', 'tone' => 'muted' ] );
+			} else {
+				echo '<p class="description">' . esc_html( $text ) . '</p>';
 			}
 		}
 

@@ -46,7 +46,7 @@ v109_check(
 	'Pattern-derived order id is read alone and must belong to a current or previous NewebPay attempt of that order',
 	str_contains( $controller, "preg_match( '/^YS(\\d+)T\\d+\$/D', \$merchant_order_no, \$matches )" )
 		&& str_contains( $controller, '$found    = self::find_order_checked( $order_id );' )
-		&& str_contains( $controller, "return YSNewebpayPaymentAttempt::UNKNOWN !== self::attempt_of( \$found['order'], \$merchant_order_no )" )
+		&& str_contains( $controller, 'return $order_id === (int) ( $order->id ?? 0 ) && YSNewebpayPaymentAttempt::UNKNOWN !== self::attempt_of( $order, $merchant_order_no )' )
 		&& str_contains( $controller, ": [ 'status' => self::LOOKUP_MISSING, 'order_id_hint' => \$order_id ];" )
 		&& str_contains( $controller, 'YSNewebpayPaymentAttempt::classify(' )
 		&& ! str_contains( $controller, 'order_has_merchant_order_no' )
@@ -55,14 +55,18 @@ v109_check(
 // 舊核心只能識別帶訂單 ID 的號碼。新核心可讀取已保存的精確編號，兩邊都不得查別家金流專用欄位。
 v109_check(
 	'Old core keeps the ID branch, and new core gates the exact reference lookup',
-	str_contains( $controller, "if ( ! preg_match( '/^YS(\\d+)T\\d+\$/D', \$merchant_order_no, \$matches ) ) {\n\t\t\treturn [ 'status' => self::LOOKUP_MISSING, 'order_id_hint' => 0 ];\n\t\t}" )
-		&& str_contains( $controller, "if ( is_callable( [ YSPaymentMerchantTradeNo::class, 'for_issue' ] ) ) {\n\t\t\treturn self::lookup_issued_number( \$merchant_order_no );" )
+	str_contains( $controller, "if ( 1 !== preg_match( '/^YS(\\d+)T\\d+\$/D', \$merchant_order_no, \$matches ) ) {\n\t\t\treturn [ 'status' => self::LOOKUP_MISSING, 'order_id_hint' => 0 ];\n\t\t}" )
+		&& str_contains( $controller, "\$indexed_core = is_callable( [ YSPaymentMerchantTradeNo::class, 'index_issued_reference' ] );" )
+		&& str_contains( $controller, "YSPaymentMerchantTradeNo::find_issued_order( 'newebpay', \$merchant_order_no )" )
 		&& ! str_contains( $controller, 'payuni_mer_trade_no = %s' )
 		&& ! str_contains( $controller, 'shopline_reference_id' )
 		&& ! str_contains( $controller, 'find_by_number( $merchant_order_no )' )
 		&& ! str_contains( $controller, 'payment_detail LIKE' )
 		&& ! str_contains( $controller, '$wpdb->esc_like( $merchant_order_no )' )
 		&& ! str_contains( $controller, 'get_results(' )
+		&& ! str_contains( $controller, 'get_col(' )
+		&& ! str_contains( $controller, 'JSON_EXTRACT(' )
+		&& ! str_contains( $controller, 'JSON_CONTAINS(' )
 );
 
 echo "REGRESSION v109_callback_exact_order_lookup PASS={$pass} FAIL={$fail}\n";

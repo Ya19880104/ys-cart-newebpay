@@ -245,7 +245,7 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 
 	/** @return array{number:string,fallback:bool} */
 	private function reserve_order_number( int $order_id, string $order_number, int $amount, string $legacy ): array {
-		if ( ! is_callable( [ YSPaymentMerchantTradeNo::class, 'for_issue' ] ) ) {
+		if ( ! is_callable( [ YSPaymentMerchantTradeNo::class, 'index_issued_reference' ] ) ) {
 			return [ 'number' => $legacy, 'fallback' => false ];
 		}
 		$operation_key = YSPaymentDispatch::current_operation_key();
@@ -283,7 +283,11 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 			'pending',
 			[ 'gateway_id', 'payment_method', 'order_number', 'total' ]
 		);
-		return $result->is_persisted() ? $selected : [ 'number' => '', 'fallback' => false ];
+		if ( ! $result->is_persisted() || '' === $selected['number']
+			|| ! YSPaymentMerchantTradeNo::index_issued_reference( $order_id, 'newebpay', $selected['number'] ) ) {
+			return [ 'number' => '', 'fallback' => false ];
+		}
+		return $selected;
 	}
 
 	/**
@@ -304,7 +308,7 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 			static function ( array $payment_detail, int $cas_attempt, &$decision, ?object $fresh_row = null ) use ( $order_id, $gateway_id, $method_key, $merchant_order_no, $operation_key, $test_mode, $amount ): ?array {
 				unset( $cas_attempt );
 				if ( YSPaymentDispatch::current_order_id() !== $order_id
-					|| ( is_callable( [ YSPaymentMerchantTradeNo::class, 'for_issue' ] )
+					|| ( is_callable( [ YSPaymentMerchantTradeNo::class, 'index_issued_reference' ] )
 						&& ( $amount !== (int) round( YSPriceHelper::round( (float) ( $fresh_row->total ?? 0 ) ) )
 						|| ! YSPaymentMerchantTradeNo::issued( $payment_detail, 'newebpay', $merchant_order_no )
 						|| ! YSPaymentMerchantTradeNo::remember( $payment_detail, 'newebpay', $operation_key, $merchant_order_no ) ) )
@@ -335,7 +339,7 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 				'gateway_trade_no' => $merchant_order_no,
 			],
 			'pending',
-			is_callable( [ YSPaymentMerchantTradeNo::class, 'for_issue' ] )
+			is_callable( [ YSPaymentMerchantTradeNo::class, 'index_issued_reference' ] )
 				? [ 'gateway_id', 'payment_method', 'total' ]
 				: [ 'gateway_id', 'payment_method' ]
 		);
