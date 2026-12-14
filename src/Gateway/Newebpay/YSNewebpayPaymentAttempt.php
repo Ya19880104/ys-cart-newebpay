@@ -9,6 +9,7 @@ use YangSheep\Ecommerce\Services\Payment\YSPaymentAttempt;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentDetailResult;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentDetailStore;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentDispatch;
+use YangSheep\Ecommerce\Services\Payment\YSPaymentMerchantTradeNo;
 use YangSheep\Ecommerce\Utils\YSLogger;
 
 defined( 'ABSPATH' ) || exit;
@@ -409,6 +410,11 @@ final class YSNewebpayPaymentAttempt {
 	private static function is_retired( array $detail, string $number ): bool {
 		if ( '' === $number ) {
 			return false;
+		}
+
+		if ( is_callable( [ YSPaymentMerchantTradeNo::class, 'issued' ] )
+			&& YSPaymentMerchantTradeNo::issued( $detail, 'newebpay', $number ) ) {
+			return true;
 		}
 
 		$history = $detail[ self::HISTORY_KEY ] ?? null;

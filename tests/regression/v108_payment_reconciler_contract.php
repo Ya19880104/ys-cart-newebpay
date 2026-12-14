@@ -83,6 +83,7 @@ v108_check(
     'Reconciler recognizes only orders whose current gateway is NewebPay and queries only the current attempt number',
     str_contains($reconciler, "str_starts_with( \$gateway_id, 'ys_ec_newebpay_' )")
         && str_contains($reconciler, 'YSNewebpayPaymentAttempt::current_number(')
+        && str_contains($reconciler, "hash_equals( \$merchant_order_no, YSNewebpayClient::extract_result_value( \$data, 'MerchantOrderNo' ) )")
         && !str_contains($reconciler, "payment_provider'] ?? ''")
         && !str_contains($reconciler, "\$detail['newebpay_merchant_order_no'] ??")
 );

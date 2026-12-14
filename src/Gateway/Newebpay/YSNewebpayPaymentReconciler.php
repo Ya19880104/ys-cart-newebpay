@@ -3,6 +3,7 @@
 namespace YangSheep\YSCartNewebpay\Gateway\Newebpay;
 
 use YangSheep\Ecommerce\DTOs\YSPaymentDetailDTO;
+use YangSheep\Ecommerce\Services\Payment\YSPaymentMerchantTradeNo;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentReconcileResult;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentReconcilerInterface;
 
@@ -42,6 +43,10 @@ final class YSNewebpayPaymentReconciler implements YSPaymentReconcilerInterface 
 		$data   = is_array( $result['data'] ?? null ) ? $result['data'] : [];
 		if ( empty( $result['success'] ) ) {
 			return YSPaymentReconcileResult::error( (string) ( $result['message'] ?? 'NewebPay query failed.' ), null, $data );
+		}
+		if ( is_callable( [ YSPaymentMerchantTradeNo::class, 'for_issue' ] ) && 'SUCCESS' === strtoupper( (string) ( $data['Status'] ?? '' ) )
+			&& ! hash_equals( $merchant_order_no, YSNewebpayClient::extract_result_value( $data, 'MerchantOrderNo' ) ) ) {
+			return YSPaymentReconcileResult::hold( '藍新回傳的付款編號和這次查詢不符，請至藍新後台核對。', null, $data );
 		}
 
 		$payment_detail = $this->detail_from_query( $data, (string) ( $order->gateway_id ?? '' ) );

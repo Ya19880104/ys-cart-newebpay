@@ -6,6 +6,7 @@ use YangSheep\Ecommerce\Models\YSOrder;
 use YangSheep\Ecommerce\Security\YSInboundPermission;
 use YangSheep\Ecommerce\Security\YSRateLimiter;
 use YangSheep\Ecommerce\Security\YSWebhookGuard;
+use YangSheep\Ecommerce\Services\Payment\YSPaymentMerchantTradeNo;
 use YangSheep\Ecommerce\Utils\YSLogger;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayClient;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayPaymentAttempt;
@@ -307,6 +308,10 @@ final class YSNewebpayCallbackController {
 			return [ 'status' => self::LOOKUP_MISSING, 'order_id_hint' => 0 ];
 		}
 
+		if ( is_callable( [ YSPaymentMerchantTradeNo::class, 'for_issue' ] ) ) {
+			return self::lookup_issued_number( $merchant_order_no );
+		}
+
 		if ( ! preg_match( '/^YS(\d+)T\d+$/D', $merchant_order_no, $matches ) ) {
 			return [ 'status' => self::LOOKUP_MISSING, 'order_id_hint' => 0 ];
 		}
@@ -318,6 +323,65 @@ final class YSNewebpayCallbackController {
 		}
 
 		return YSNewebpayPaymentAttempt::UNKNOWN !== self::attempt_of( $found['order'], $merchant_order_no )
+			? $found
+			: [ 'status' => self::LOOKUP_MISSING, 'order_id_hint' => $order_id ];
+	}
+
+	private static function lookup_issued_number( string $number ): array {
+		if ( 1 !== preg_match( '/^[A-Za-z0-9_]{1,30}$/D', $number ) ) {
+			return [ 'status' => self::LOOKUP_MISSING, 'order_id_hint' => 0 ];
+		}
+
+		global $wpdb;
+		if ( ! is_object( $wpdb ) || false === $wpdb->ready ) {
+			return [ 'status' => self::LOOKUP_ERROR, 'error' => 'connection_unavailable' ];
+		}
+		$table = YSOrder::table();
+		$json = '(CASE WHEN JSON_VALID(payment_detail) THEN payment_detail ELSE NULL END)';
+		$literal = str_replace( '_', '\\_', $number );
+		$hint = 1 === preg_match( '/^YS(\d+)T\d+$/D', $number, $matches ) ? (int) $matches[1] : 0;
+		$ledger_path = '$._ys_newebpay_late_settlements."' . $number . '"';
+		$wpdb->last_error = '';
+		try {
+			$ids = $wpdb->get_col( $wpdb->prepare(
+				"SELECT id FROM {$table} WHERE (
+					LEFT(COALESCE(NULLIF(gateway_id, ''), payment_method), 15) = 'ys_ec_newebpay_'
+					AND (
+						CAST(JSON_UNQUOTE(JSON_EXTRACT({$json}, '$.newebpay_merchant_order_no')) AS BINARY) = CAST(%s AS BINARY)
+						OR CAST(JSON_UNQUOTE(JSON_EXTRACT({$json}, '$.mer_trade_no')) AS BINARY) = CAST(%s AS BINARY)
+					)
+				) OR JSON_SEARCH({$json}, 'one', %s, NULL, '$.ys_payment_attempt_history[*].fields.newebpay_merchant_order_no') IS NOT NULL
+				OR (id = %d AND JSON_SEARCH({$json}, 'one', %s, NULL, '$.ys_payment_attempt_history[*].fields.mer_trade_no') IS NOT NULL)
+				OR JSON_CONTAINS({$json}, %s, '$._ys_payment_refs') = 1
+				OR JSON_CONTAINS_PATH({$json}, 'one', %s) = 1
+				LIMIT 2",
+				$number,
+				$number,
+				$literal,
+				$hint,
+				$literal,
+				json_encode( [ 'provider' => 'newebpay', 'number' => $number ] ),
+				$ledger_path
+			) );
+		} catch ( \Throwable $error ) {
+			unset( $error );
+			return [ 'status' => self::LOOKUP_ERROR, 'error' => 'lookup_exception' ];
+		}
+		if ( '' !== (string) $wpdb->last_error || ! is_array( $ids ) ) {
+			return [ 'status' => self::LOOKUP_ERROR, 'error' => 'lookup_sql_error' ];
+		}
+		if ( count( $ids ) > 1 ) {
+			return [ 'status' => self::LOOKUP_ERROR, 'error' => 'ambiguous_reference' ];
+		}
+		$order_id = (int) ( $ids[0] ?? 0 );
+		if ( $order_id <= 0 ) {
+			return [ 'status' => self::LOOKUP_MISSING, 'order_id_hint' => $hint ];
+		}
+		$found = self::find_order_checked( $order_id );
+		if ( self::LOOKUP_FOUND !== $found['status'] ) {
+			return $found + [ 'order_id_hint' => $order_id ];
+		}
+		return YSNewebpayPaymentAttempt::UNKNOWN !== self::attempt_of( $found['order'], $number )
 			? $found
 			: [ 'status' => self::LOOKUP_MISSING, 'order_id_hint' => $order_id ];
 	}

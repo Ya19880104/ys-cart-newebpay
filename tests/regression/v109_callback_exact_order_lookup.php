@@ -52,14 +52,13 @@ v109_check(
 		&& ! str_contains( $controller, 'order_has_merchant_order_no' )
 );
 
-// 1.1.0 ADD3（DEV 第 11b 步）：解析不出訂單 ID 的號碼不是本外掛發的（一律是 YS{ID}T{秒}），直接乾淨查無、不查資料庫。
-// 不得查 payuni_mer_trade_no 等 YS CART 查找欄（Core 3.0.2.1 的老站訂單表沒有，查了回 Unknown column、付款通知變 500），也不得退回全表 JSON 掃描。
+// 舊核心只能識別帶訂單 ID 的號碼。新核心可讀取已保存的精確編號，兩邊都不得查別家金流專用欄位。
 v109_check(
-	'Numbers without an order id are a clean miss without any database query; no lookup-column or JSON fallback',
+	'Old core keeps the ID branch, and new core gates the exact reference lookup',
 	str_contains( $controller, "if ( ! preg_match( '/^YS(\\d+)T\\d+\$/D', \$merchant_order_no, \$matches ) ) {\n\t\t\treturn [ 'status' => self::LOOKUP_MISSING, 'order_id_hint' => 0 ];\n\t\t}" )
+		&& str_contains( $controller, "if ( is_callable( [ YSPaymentMerchantTradeNo::class, 'for_issue' ] ) ) {\n\t\t\treturn self::lookup_issued_number( \$merchant_order_no );" )
 		&& ! str_contains( $controller, 'payuni_mer_trade_no = %s' )
 		&& ! str_contains( $controller, 'shopline_reference_id' )
-		&& ! str_contains( $controller, 'JSON_EXTRACT' )
 		&& ! str_contains( $controller, 'find_by_number( $merchant_order_no )' )
 		&& ! str_contains( $controller, 'payment_detail LIKE' )
 		&& ! str_contains( $controller, '$wpdb->esc_like( $merchant_order_no )' )
