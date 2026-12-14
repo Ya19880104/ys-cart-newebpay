@@ -29,7 +29,7 @@ function v109_check( string $label, bool $ok ): void {
 	++$fail;
 }
 
-$controller = v109_read( 'src/Api/YSNewebpayCallbackController.php' );
+$controller = str_replace( "\r\n", "\n", v109_read( 'src/Api/YSNewebpayCallbackController.php' ) );
 
 echo "## NewebPay callback exact order lookup contract\n";
 
