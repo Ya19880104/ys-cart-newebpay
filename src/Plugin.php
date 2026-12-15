@@ -8,6 +8,7 @@ use YangSheep\Ecommerce\Api\Storefront\YSRestResponder;
 use YangSheep\Ecommerce\Gateways\YSGatewayRegistry;
 use YangSheep\Ecommerce\Security\YSInboundPermission;
 use YangSheep\Ecommerce\Shipping\YSShippingRegistry;
+use YangSheep\YSCartNewebpay\Analytics\YSNewebpayOrderSourceReturnHosts;
 use YangSheep\YSCartNewebpay\Api\Admin\YSNewebpayTestConnectionController;
 use YangSheep\YSCartNewebpay\Api\YSNewebpayCallbackController;
 use YangSheep\YSCartNewebpay\Api\YSNewebpayInboundPolicy;
@@ -56,6 +57,8 @@ final class Plugin {
 
 	public function init(): void {
 		YSNewebpaySettings::register();
+		// 核心 3.0.6 在 init 20 整理訂單來源的回跳網域，這裡（plugins_loaded）先掛上。
+		YSNewebpayOrderSourceReturnHosts::register();
 
 		add_filter( 'ys_ec_provider_manifests', [ $this, 'register_manifest' ], 10, 1 );
 		add_action( 'ys_ec_register_gateways', [ $this, 'register_gateways' ] );
