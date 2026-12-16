@@ -6,6 +6,7 @@ use YangSheep\Ecommerce\Gateways\YSGatewayInterface;
 use YangSheep\Ecommerce\Models\YSOrder;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentDetailStore;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentDispatch;
+use YangSheep\Ecommerce\Services\Payment\YSPaymentMerchantTradeNo;
 use YangSheep\Ecommerce\Utils\YSLogger;
 use YangSheep\Ecommerce\Utils\YSPriceHelper;
 
@@ -182,6 +183,14 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 		}
 
 		$merchant_order_no = $this->build_merchant_order_no( $order_id );
+		$issued = $this->reserve_order_number( $order_id, (string) ( $order->order_number ?? '' ), $amount, $merchant_order_no );
+		if ( '' === $issued['number'] ) {
+			return [
+				'success' => false,
+				'message' => '藍新的付款編號沒有寫入，沒有送出付款。請重新整理訂單後再付款。',
+			];
+		}
+		$merchant_order_no = $issued['number'];
 		$trade_data        = array_merge(
 			[
 				'MerchantOrderNo' => $merchant_order_no,
@@ -203,11 +212,14 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 			];
 		}
 
-		if ( ! $this->bind_merchant_order_no( $order_id, $merchant_order_no, $client->is_test_mode() ) ) {
+		if ( ! $this->bind_merchant_order_no( $order_id, $merchant_order_no, $client->is_test_mode(), $amount ) ) {
 			return [
 				'success' => false,
 				'message' => '無法建立藍新付款表單，請重新結帳。',
 			];
+		}
+		if ( $issued['fallback'] ) {
+			YSPaymentMerchantTradeNo::record_fallback( $order_id, 'newebpay' );
 		}
 
 		YSLogger::info(
@@ -231,6 +243,53 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 		];
 	}
 
+	/** @return array{number:string,fallback:bool} */
+	private function reserve_order_number( int $order_id, string $order_number, int $amount, string $legacy ): array {
+		if ( ! is_callable( [ YSPaymentMerchantTradeNo::class, 'index_issued_reference' ] ) ) {
+			return [ 'number' => $legacy, 'fallback' => false ];
+		}
+		$operation_key = YSPaymentDispatch::current_operation_key();
+		$gateway_id    = $this->get_id();
+		$selected      = [ 'number' => '', 'fallback' => false ];
+		$result        = YSPaymentDetailStore::mutate(
+			$order_id,
+			static function ( array $detail, int $round, &$decision, ?object $row = null ) use ( $order_id, $order_number, $amount, $legacy, $operation_key, $gateway_id, &$selected ): ?array {
+				unset( $round );
+				if ( ! $row || $order_number !== ( $row->order_number ?? null )
+					|| $amount !== (int) round( YSPriceHelper::round( (float) ( $row->total ?? 0 ) ) )
+					|| YSPaymentDispatch::current_order_id() !== $order_id ) {
+					$decision = YSPaymentDetailStore::STALE;
+					return null;
+				}
+
+				$number = YSNewebpayPaymentAttempt::current_number( $order_id, $row, $detail );
+				$fallback = false;
+				if ( '' === $number ) {
+					$number = YSPaymentMerchantTradeNo::for_issue( $detail, $order_number, 'newebpay', $operation_key, 30, 'S', '_' );
+					$fallback = '' === $number;
+					$number = $fallback ? $legacy : $number;
+				}
+				if ( ! YSNewebpayPaymentAttempt::can_bind( $order_id, $row, $detail, $gateway_id, $number, $operation_key )
+					|| ! YSPaymentMerchantTradeNo::remember( $detail, 'newebpay', $operation_key, $number ) ) {
+					$decision = YSPaymentDetailStore::STALE;
+					return null;
+				}
+				$selected = [ 'number' => $number, 'fallback' => $fallback ];
+				return $detail;
+			},
+			YSPaymentDetailStore::DEFAULT_MAX_ATTEMPTS,
+			true,
+			[],
+			'pending',
+			[ 'gateway_id', 'payment_method', 'order_number', 'total' ]
+		);
+		if ( ! $result->is_persisted() || '' === $selected['number']
+			|| ! YSPaymentMerchantTradeNo::index_issued_reference( $order_id, 'newebpay', $selected['number'] ) ) {
+			return [ 'number' => '', 'fallback' => false ];
+		}
+		return $selected;
+	}
+
 	/**
 	 * 把這次送給藍新的商店訂單編號綁到目前的付款嘗試（Core 共用 CAS，保留別人寫的鍵）。
 	 *
@@ -239,16 +298,20 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 	 * 並清掉上一輪藍新嘗試的四個去重鍵（`_ys_` 開頭走不了 Core 的歸檔 filter）。
 	 * 寫不進去就回 false，呼叫端不得給表單。
 	 */
-	private function bind_merchant_order_no( int $order_id, string $merchant_order_no, bool $test_mode ): bool {
+	private function bind_merchant_order_no( int $order_id, string $merchant_order_no, bool $test_mode, int $amount ): bool {
 		$gateway_id    = $this->get_id();
 		$method_key    = $this->method_key;
 		$operation_key = YSPaymentDispatch::current_operation_key();
 
 		$result = YSPaymentDetailStore::mutate(
 			$order_id,
-			static function ( array $payment_detail, int $cas_attempt, &$decision, ?object $fresh_row = null ) use ( $order_id, $gateway_id, $method_key, $merchant_order_no, $operation_key, $test_mode ): ?array {
+			static function ( array $payment_detail, int $cas_attempt, &$decision, ?object $fresh_row = null ) use ( $order_id, $gateway_id, $method_key, $merchant_order_no, $operation_key, $test_mode, $amount ): ?array {
 				unset( $cas_attempt );
 				if ( YSPaymentDispatch::current_order_id() !== $order_id
+					|| ( is_callable( [ YSPaymentMerchantTradeNo::class, 'index_issued_reference' ] )
+						&& ( $amount !== (int) round( YSPriceHelper::round( (float) ( $fresh_row->total ?? 0 ) ) )
+						|| ! YSPaymentMerchantTradeNo::issued( $payment_detail, 'newebpay', $merchant_order_no )
+						|| ! YSPaymentMerchantTradeNo::remember( $payment_detail, 'newebpay', $operation_key, $merchant_order_no ) ) )
 					|| ! YSNewebpayPaymentAttempt::can_bind( $order_id, $fresh_row, $payment_detail, $gateway_id, $merchant_order_no, $operation_key ) ) {
 					$decision = YSPaymentDetailStore::STALE;
 					return null;
@@ -276,7 +339,9 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 				'gateway_trade_no' => $merchant_order_no,
 			],
 			'pending',
-			[ 'gateway_id', 'payment_method' ]
+			is_callable( [ YSPaymentMerchantTradeNo::class, 'index_issued_reference' ] )
+				? [ 'gateway_id', 'payment_method', 'total' ]
+				: [ 'gateway_id', 'payment_method' ]
 		);
 
 		if ( $result->is_persisted() ) {

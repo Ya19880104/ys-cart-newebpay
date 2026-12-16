@@ -1297,6 +1297,10 @@ namespace {
 	if ( is_readable( $root . '/src/Api/YSNewebpayInboundPolicy.php' ) ) {
 		require_once $root . '/src/Api/YSNewebpayInboundPolicy.php';
 	}
+	// init() 掛回跳網域 filter 時，這裡的 add_filter 替身要求 callable，類別要先在。
+	if ( is_readable( $root . '/src/Analytics/YSNewebpayOrderSourceReturnHosts.php' ) ) {
+		require_once $root . '/src/Analytics/YSNewebpayOrderSourceReturnHosts.php';
+	}
 	foreach ( [
 		'src/Gateway/Newebpay/YSNewebpayGatewayBase.php',
 		'src/Gateway/Newebpay/YSNewebpayCreditRefundRouter.php',
