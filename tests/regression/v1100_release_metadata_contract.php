@@ -148,9 +148,10 @@ $check(
 		&& str_contains($about_1013, '本版才拿到') && str_contains($about_1013, '直接更新到本版')
 );
 
-// H14：送給藍新的商店訂單編號（YS{訂單ID}T{秒}）不含站別，多站共用同一組商店代號時會撞號，本版還不能設定前綴。
-// README 在 Features 之前用引言醒目提醒；CHANGELOG 1.1.0 已知限制寫明。
-$warning   = '多站共用同一組藍新商店代號時，請為每站設定不同的訂單編號前綴';
+// H14：多站共用同一組藍新商店代號時會撞號。README 在 Features 之前用引言醒目提醒；CHANGELOG 1.1.0 已知限制寫明。
+// 1.1.1 重釘（2026-12-16，release/1.1.1-int-1216）：YS CART 3.0.6 起商店訂單編號是「金流編號前綴＋訂單編號」，前綴在 YS CART 設定；
+// README 改寫成這個事實，提醒改叫「金流編號前綴」，並保留 3.0.6 以前的 YS{訂單ID}T{秒} 與「請每站使用各自的藍新商店代號」。
+$warning   = '多站共用同一組藍新商店代號時，請為每站設定不同的金流編號前綴';
 $warn_at   = strpos($readme, $warning);
 $features  = strpos($readme, "\n## Features");
 $warn_line = '';
@@ -165,7 +166,8 @@ if (1 === preg_match('/^### Known issues\n(.*?)(?=^### |\z)/ms', $section, $know
 $check(
 	'H14 README 在 Features 之前以引言醒目提醒多站共用商店代號；CHANGELOG 已知限制寫明撞號與現在的做法',
 	false !== $warn_at && false !== $features && $warn_at < $features && '> **' === $warn_line
-		&& str_contains($readme, '本版還沒有這個設定') && str_contains($readme, '請每站使用各自的藍新商店代號')
+		&& str_contains($readme, '搭配 YS CART 3.0.6 起') && str_contains($readme, '「金流編號前綴＋訂單編號」') && str_contains($readme, '`S1`、`S2`')
+		&& str_contains($readme, '搭配 3.0.6 以前的 YS CART') && str_contains($readme, '`YS{訂單ID}T{秒}`') && str_contains($readme, '請每站使用各自的藍新商店代號')
 		&& str_contains($known, '共用同一組藍新商店代號') && str_contains($known, '請每站使用各自的藍新商店代號'),
 	'提醒位置 ' . var_export($warn_at, true) . '，Features ' . var_export($features, true) . '，行首 ' . $warn_line
 );
