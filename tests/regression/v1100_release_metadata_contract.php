@@ -5,8 +5,9 @@
  * - 外掛標頭、根目錄 composer.json、README 的最低 PHP 一致；不低於內附 Hub Client 標頭宣告的最低 PHP。
  * - 內附 Hub Client 的標頭 Version 與常數 YS_HUB_CLIENT_VERSION 相同，README 寫的內附版本與它相同。
  * - Hub Client 2.0.7 起後台管理傳輸改用 REST：不再帶舊的 Ajax handler。
- * - 外掛標頭、版本常數、README 的目前版本都是 1.1.0；CHANGELOG 第一段是 [1.1.0]（有日期），
- *   升級說明寫明需 YS CART 3.0.2 以上、先升 YS CART、最低 PHP 8.2。
+ * - 外掛標頭、版本常數、README 的目前版本相同，且至少 1.1.0；CHANGELOG 第一段是目前版本（有日期），
+ *   [1.1.0] 段的升級說明寫明需 YS CART 3.0.2 以上、先升 YS CART、最低 PHP 8.2。
+ *   （1.1.1 整合時把 H8、H10 從釘 1.1.0 改成看目前版本；版本段寫 Unreleased 期間 H10 不綠，發版填日期後才綠。）
  * - README 只寫事實，不帶內部交件用語與提交雜湊。
  * - 升級說明講清楚兩包內容不同的 1.0.13（2026-09-13、2026-12-02），裝過哪一包都寫對。
  * - 多站共用同一組藍新商店代號會撞號：README 開頭醒目提醒，CHANGELOG 已知限制寫明。
@@ -83,20 +84,28 @@ $check(
 		&& ! is_file($root . '/' . $hub_rel . 'src/Admin/YSHubAjaxHandler.php')
 );
 
-// H8～H11：版本號 1.1.0（整併各線，跳過沒有正式發布的 1.0.14～1.0.16）。
+// H8～H11：版本號至少 1.1.0（1.1.0 整併各線，跳過沒有正式發布的 1.0.14～1.0.16）。
 preg_match('/^[ \t]*\*[ \t]*Version:[ \t]*([0-9.]+)[ \t]*$/m', $main, $main_version);
 preg_match("/define\\( 'YS_CART_NEWEBPAY_VERSION', '([0-9.]+)' \\);/", $main, $main_constant);
 $main_version  = (string) ($main_version[1] ?? '');
 $main_constant = (string) ($main_constant[1] ?? '');
-$check('H8 外掛標頭與版本常數都是 1.1.0', '1.1.0' === $main_version && $main_version === $main_constant, "標頭 {$main_version}，常數 {$main_constant}");
+$check(
+	'H8 外掛標頭與版本常數相同且至少 1.1.0',
+	'' !== $main_version && $main_version === $main_constant && version_compare($main_version, '1.1.0', '>='),
+	"標頭 {$main_version}，常數 {$main_constant}"
+);
 preg_match('/^Current version: \*\*([0-9.]+)\*\*/m', $readme, $readme_version);
 $check('H9 README 寫的目前版本與外掛標頭相同', ($readme_version[1] ?? '') === $main_version, 'README ' . ($readme_version[1] ?? '（沒寫）'));
 
-// H10：CHANGELOG 第一個版本段落就是 1.1.0、有日期，上面沒有 Unreleased。
+// H10：CHANGELOG 第一個版本段落就是目前版本、有日期，上面沒有 Unreleased。
 $changelog = $read('CHANGELOG.md');
 preg_match('/^## (.+)$/m', $changelog, $first_section);
 $first_section = trim((string) ($first_section[1] ?? ''));
-$check('H10 CHANGELOG 第一段是 [1.1.0] 並有日期', 1 === preg_match('/^\[1\.1\.0\] - \d{4}-\d{2}-\d{2}$/', $first_section), "第一段 {$first_section}");
+$check(
+	'H10 CHANGELOG 第一段是目前版本並有日期',
+	'' !== $main_version && 1 === preg_match('/^\[' . preg_quote($main_version, '/') . '\] - \d{4}-\d{2}-\d{2}$/', $first_section),
+	"第一段 {$first_section}"
+);
 
 // H11：1.1.0 段落的升級說明寫明需 YS CART 3.0.2 以上、先升 YS CART，以及最低 PHP 8.2。
 $section = '';

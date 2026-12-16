@@ -2,7 +2,7 @@
 
 Standalone NewebPay provider plugin for YS CART.
 
-Current version: **1.1.0**. Bundled YS Plugin Hub Client: **2.0.7**.
+Current version: **1.1.1**. Bundled YS Plugin Hub Client: **2.0.7**.
 
 > **多站共用同一組藍新商店代號時，請為每站設定不同的訂單編號前綴。**
 > 本版還沒有這個設定：送給藍新的商店訂單編號固定是 `YS{訂單ID}T{秒}`，不含站別。兩站同一個訂單 ID 在同一秒產生付款表單時，號碼會相同，本外掛分不出收到的付款結果屬於哪一站，可能把另一站的付款入帳到本站的同號訂單（付款金額和本站訂單金額不同時，YS CART 不入帳，在該訂單記一筆訂單事件並寫入 CRITICAL 錯誤記錄，需人工核對）。在有這個設定之前，請每站使用各自的藍新商店代號。

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [1.1.1] - Unreleased
 
 ### 搭配核心 3.0.6
 
