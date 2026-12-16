@@ -57,8 +57,8 @@ final class Plugin {
 
 	public function init(): void {
 		YSNewebpaySettings::register();
-		// 核心 3.0.6 在 init 20 整理訂單來源的回跳網域，這裡（plugins_loaded）先掛上。
-		YSNewebpayOrderSourceReturnHosts::register();
+		// 核心 3.0.6 在 init 20 整理訂單來源的回跳網域，這裡（plugins_loaded）先掛上；類別等核心真的套用時才載入。
+		add_filter( 'ys_ec_order_source_return_hosts', [ YSNewebpayOrderSourceReturnHosts::class, 'declare_hosts' ] );
 
 		add_filter( 'ys_ec_provider_manifests', [ $this, 'register_manifest' ], 10, 1 );
 		add_action( 'ys_ec_register_gateways', [ $this, 'register_gateways' ] );
