@@ -104,6 +104,12 @@ namespace {
 	if ( false !== $core_root && is_file( $core_root . '/tests/Support/src-autoload.php' ) ) {
 		require_once $core_root . '/tests/Support/src-autoload.php';
 	}
+	// 1.1.1：核心的後備 autoloader 不理會 is_callable／class_exists 觸發的載入（src-autoload.php 的 PROBES），
+	// 設定頁用 is_callable 判斷中央文字元件時，探針裡永遠是「沒有」。重做頁（kh）只出現在 V3 核心上，V3 核心一定有
+	// YSAdminTextPartial（3.0.0 起），所以 kh 模式先載入真的元件，與正式環境相同；core2／missing-class／v3-legacy 照舊不載。
+	if ( 'kh' === $a10_mode && false !== $core_root && is_file( $core_root . '/src/Admin/Partials/YSAdminTextPartial.php' ) ) {
+		require_once $core_root . '/src/Admin/Partials/YSAdminTextPartial.php';
+	}
 	// 外掛自己的 PSR-4 autoloader（同 ys-cart-newebpay.php）：設定頁用到的同包類別照正式環境由 autoload 載入。
 	spl_autoload_register( static function ( string $name ) use ( $addon_root ): void {
 		$prefix = 'YangSheep\\YSCartNewebpay\\';
