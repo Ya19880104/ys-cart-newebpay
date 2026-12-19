@@ -310,8 +310,9 @@ final class YSNewebpaySettings {
 				}
 				// 執行環境看送出的值：新版後台是「正式環境」「測試環境」兩個選項，選正式會送 '0'；
 				// 舊版後台的勾選框不勾時不送。只有 '1' 存成測試環境，其他（'0'、沒送、不是字串）都是正式環境，存值格式不變。
+				// 直接比原值：前後帶空白的 '1' 也算正式環境，不先去空白。
 				$key = self::SETTING_KEYS['test_mode'];
-				$ec->update_setting( $key, isset( $_POST[ $key ] ) && is_string( $_POST[ $key ] ) && '1' === sanitize_text_field( wp_unslash( $_POST[ $key ] ) ) ? '1' : '0' );
+				$ec->update_setting( $key, isset( $_POST[ $key ] ) && is_string( $_POST[ $key ] ) && '1' === wp_unslash( $_POST[ $key ] ) ? '1' : '0' ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- 只跟 '1' 比對，不存原值
 
 				// 欄位不是字串（例如被送成陣列）時當作沒送：不寫這一欄，也不出轉型警告。
 				$key = self::SETTING_KEYS['merchant_id'];

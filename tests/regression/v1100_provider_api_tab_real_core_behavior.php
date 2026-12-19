@@ -172,13 +172,17 @@ namespace {
 
 	// 2026-12-19（feat/env-radio-1219）：新版後台的執行環境改成「正式環境」「測試環境」兩個選項，選正式會送 '0'。
 	// 存檔看送出的值：只有 '1' 存測試環境，其他（'0'、沒送、陣列、別的字）都存 '0'；沒送照舊是 '0'（舊版後台的勾選框不勾就是沒送）。
+	// 前後帶空白的 '1' 也不算：不先去空白再比。
 	// [ 原值, 送出的值（null＝沒送）, 預期存值 ]
 	$env_cases = [
-		'env-radio-live' => [ '1', '0', '0' ],
-		'env-radio-test' => [ '0', '1', '1' ],
-		'env-absent'     => [ '1', null, '0' ],
-		'env-array'      => [ '1', [ '1' ], '0' ],
-		'env-other-text' => [ '1', 'on', '0' ],
+		'env-radio-live'     => [ '1', '0', '0' ],
+		'env-radio-test'     => [ '0', '1', '1' ],
+		'env-absent'         => [ '1', null, '0' ],
+		'env-array'          => [ '1', [ '1' ], '0' ],
+		'env-other-text'     => [ '1', 'on', '0' ],
+		'env-word-true'      => [ '1', 'true', '0' ],
+		'env-leading-space'  => [ '1', ' 1', '0' ],
+		'env-trailing-space' => [ '1', '1 ', '0' ],
 	];
 
 	$options = getopt( '', [ 'core-root:', 'scenario:' ] );

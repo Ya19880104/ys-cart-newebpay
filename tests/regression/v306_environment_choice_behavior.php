@@ -4,7 +4,8 @@
  *
  * 用真核心元件畫（tests/Support/unify-a10-render-probe.php 的 kh 模式，子程序 -n），三種核心各畫一次：
  *   - 有能力名 field.radio_inline 的核心（YSAdminUi::supports( 'field.radio_inline' ) 為真）：中央 radio_group 並排
- *     （d-flex flex-wrap column-gap-4 row-gap-2），測試選項的灰字 div.form-text.ysca-radio-note 一律輸出（由核心樣式依勾選狀態顯示）。
+ *     （d-flex flex-wrap column-gap-4 row-gap-2），測試選項的灰字 div.form-text.ysca-radio-note 一律輸出（由核心樣式依勾選狀態顯示），
+ *     灰字帶 id（選項 id-note），測試選項的 input 用 aria-describedby 指它。
  *   - 3.0.5（有 supports、沒有這個能力名）：同一個中央 radio_group 照它原本的畫法（vstack gap-2，選項上下排列；它的 class_extra
  *     只收核心自家前綴的 class），灰字用選項的 description（div.form-text#{id}-desc，input 帶 aria-describedby），只在目前選到測試環境時輸出。
  *   - 有 supports、有 Field::kh_switch、但沒有這個能力名的核心（加能力名之前的開關改版）：看能力名，所以同 3.0.5 的畫法。
@@ -157,9 +158,16 @@ $problems = static function ( string $html, bool $central, bool $test ) use ( $x
 	}
 	$notes = $x->query( './/div[contains(concat(" ",normalize-space(@class)," ")," form-text ")]', $trial_box );
 	if ( $central ) {
-		// 3.0.6：測試選項的灰字一律輸出（核心樣式依勾選狀態顯示），class 是 form-text ysca-radio-note。
+		// 3.0.6：測試選項的灰字一律輸出（核心樣式依勾選狀態顯示），class 是 form-text ysca-radio-note；
+		// 灰字帶 id（選項 id-note），測試選項的 input 用 aria-describedby 指它。
+		$note_id = ENV_NAME . '-1-note';
 		if ( 1 !== $notes->length || 'form-text ysca-radio-note' !== $notes->item( 0 )->getAttribute( 'class' ) || ENV_TEST_NOTE !== $text( $notes->item( 0 ) ) ) {
 			$out[] = '3.0.6 note';
+		} elseif ( $note_id !== $notes->item( 0 )->getAttribute( 'id' ) ) {
+			$out[] = '3.0.6 note id';
+		}
+		if ( ! in_array( $note_id, explode( ' ', $trial->getAttribute( 'aria-describedby' ) ), true ) ) {
+			$out[] = '3.0.6 note not wired to the test option';
 		}
 	} elseif ( $test ) {
 		// 3.0.5：選到測試環境時灰字是選項說明（有 id，input 用 aria-describedby 指它）。
@@ -203,6 +211,11 @@ $mutants = static function ( string $html, bool $central, bool $test ): array {
 		'hint dropped'       => str_replace( ENV_HINT, '', $html ),
 		'one radio only'     => preg_replace( '~<input(?=[^>]*type="radio")(?=[^>]*value="0")[^>]*>~', '', $html, 1 ) ?? $html,
 	];
+	if ( $central ) {
+		// 灰字的 id 拿掉、測試選項的 aria-describedby 拿掉，各自要紅。
+		$out['note id dropped']    = str_replace( ' id="' . ENV_NAME . '-1-note"', '', $html );
+		$out['note not described'] = preg_replace( '~(<input(?=[^>]*type="radio")(?=[^>]*name="' . ENV_NAME . '")(?=[^>]*value="1")[^>]*?)\saria-describedby="[^"]*"~', '$1', $html, 1 ) ?? $html;
+	}
 	if ( $central || $test ) {
 		$out['note dropped'] = str_replace( ENV_TEST_NOTE, '', $html );
 	} else {
