@@ -110,6 +110,11 @@ namespace {
 	if ( 'kh' === $a10_mode && false !== $core_root && is_file( $core_root . '/src/Admin/Partials/YSAdminTextPartial.php' ) ) {
 		require_once $core_root . '/src/Admin/Partials/YSAdminTextPartial.php';
 	}
+	// 同上：執行環境用 method_exists( YSAdminUi::class, 'supports' ) 看核心有沒有能力名查詢，正式環境的 autoload 會載入
+	// YSAdminUi（3.0.0 起都有 supports），探針的後備 autoloader 不會；kh 模式先載入真的 YSAdminUi，與正式環境相同。
+	if ( 'kh' === $a10_mode && false !== $core_root && is_file( $core_root . '/src/Admin/Ui/YSAdminUi.php' ) ) {
+		require_once $core_root . '/src/Admin/Ui/YSAdminUi.php';
+	}
 	// 外掛自己的 PSR-4 autoloader（同 ys-cart-newebpay.php）：設定頁用到的同包類別照正式環境由 autoload 載入。
 	spl_autoload_register( static function ( string $name ) use ( $addon_root ): void {
 		$prefix = 'YangSheep\\YSCartNewebpay\\';

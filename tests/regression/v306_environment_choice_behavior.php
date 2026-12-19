@@ -2,32 +2,40 @@
 /**
  * 新版後台（重做頁）API 分頁的執行環境：「正式環境」「測試環境」兩個選項（3.0.6 起並排），選到測試環境時選項下方出灰字。
  *
- * 用真核心元件畫（tests/Support/unify-a10-render-probe.php 的 kh 模式，子程序 -n），兩種核心各畫一次：
- *   - 3.0.6 起（Field 有 inline／checked_note）：中央 radio_group 並排（d-flex flex-wrap column-gap-4 row-gap-2），
- *     測試選項的灰字 div.form-text.ysca-radio-note 一律輸出（由核心樣式依勾選狀態顯示）。
- *   - 3.0.5（沒有這兩個參數）：同一個中央 radio_group 照它原本的畫法（vstack gap-2，選項上下排列；它的 class_extra 只收 ysca- 開頭的字），
- *     灰字用選項的 description（div.form-text#{id}-desc，input 帶 aria-describedby），只在目前選到測試環境時輸出。
- * 兩種都要：兩個 radio（name 同原本設定鍵、value 0／1、checked 跟存值）、沒有開關、標題「執行環境」接到群組、欄位說明接到群組。
+ * 用真核心元件畫（tests/Support/unify-a10-render-probe.php 的 kh 模式，子程序 -n），三種核心各畫一次：
+ *   - 有能力名 field.radio_inline 的核心（YSAdminUi::supports( 'field.radio_inline' ) 為真）：中央 radio_group 並排
+ *     （d-flex flex-wrap column-gap-4 row-gap-2），測試選項的灰字 div.form-text.ysca-radio-note 一律輸出（由核心樣式依勾選狀態顯示）。
+ *   - 3.0.5（有 supports、沒有這個能力名）：同一個中央 radio_group 照它原本的畫法（vstack gap-2，選項上下排列；它的 class_extra
+ *     只收核心自家前綴的 class），灰字用選項的 description（div.form-text#{id}-desc，input 帶 aria-describedby），只在目前選到測試環境時輸出。
+ *   - 有 supports、有 Field::kh_switch、但沒有這個能力名的核心（加能力名之前的開關改版）：看能力名，所以同 3.0.5 的畫法。
+ *     只看 kh_switch 的判斷在這種核心會畫成並排，這一組就是用來分辨兩種判斷的。
+ * 三種都要：兩個 radio（name 同原本設定鍵、value 0／1、checked 跟存值）、沒有開關、標題「執行環境」接到群組、欄位說明接到群組。
  * 每組判式另拿改壞的輸出再判一次，改壞要紅。
  *
- * Run: php -n tests/regression/v306_environment_choice_behavior.php <3.0.6 核心匯出根> <3.0.5 核心匯出根>
+ * Run: php -n tests/regression/v306_environment_choice_behavior.php <有能力名的核心匯出根> <3.0.5 核心匯出根> <有 kh_switch、沒有能力名的核心匯出根>
  */
 
 declare( strict_types=1 );
 
-$root     = dirname( __DIR__, 2 );
-$fixture  = $root . '/tests/fixtures/unify-a10/legacy.json';
-$core_306 = $argv[1] ?? '';
-$core_305 = $argv[2] ?? '';
-foreach ( [ $core_306, $core_305 ] as $core ) {
-	if ( ! is_file( $core . '/tests/Support/src-autoload.php' ) || ! is_file( $core . '/src/Admin/Partials/YSAdminFieldPartial.php' ) ) {
-		fwrite( STDERR, "HOST_GATE: usage: php -n v306_environment_choice_behavior.php <3.0.6 core export> <3.0.5 core export>\n" );
+$root          = dirname( __DIR__, 2 );
+$fixture       = $root . '/tests/fixtures/unify-a10/legacy.json';
+$core_inline   = $argv[1] ?? '';
+$core_305      = $argv[2] ?? '';
+$core_switch   = $argv[3] ?? '';
+foreach ( [ $core_inline, $core_305, $core_switch ] as $core ) {
+	if ( ! is_file( $core . '/tests/Support/src-autoload.php' ) || ! is_file( $core . '/src/Admin/Partials/YSAdminFieldPartial.php' ) || ! is_file( $core . '/src/Admin/Ui/YSAdminUi.php' ) ) {
+		fwrite( STDERR, "HOST_GATE: usage: php -n v306_environment_choice_behavior.php <core with field.radio_inline> <3.0.5 core> <core with Field::kh_switch but without field.radio_inline>\n" );
 		exit( 2 );
 	}
 }
-$field_source = static fn( string $core ): string => (string) file_get_contents( $core . '/src/Admin/Partials/YSAdminFieldPartial.php' );
-if ( ! str_contains( $field_source( $core_306 ), 'function kh_switch(' ) || str_contains( $field_source( $core_305 ), 'function kh_switch(' ) ) {
-	fwrite( STDERR, "HOST_GATE: the first core must have Field::kh_switch (3.0.6), the second must not (3.0.5).\n" );
+$source        = static fn( string $core, string $file ): string => (string) file_get_contents( $core . '/src/Admin/' . $file );
+$has_switch    = static fn( string $core ): bool => str_contains( $source( $core, 'Partials/YSAdminFieldPartial.php' ), 'function kh_switch(' );
+$has_supports  = static fn( string $core ): bool => str_contains( $source( $core, 'Ui/YSAdminUi.php' ), 'public static function supports(' );
+$has_radio_cap = static fn( string $core ): bool => 1 === preg_match( "/'field\\.radio_inline'\\s*=>\\s*true/", $source( $core, 'Ui/YSAdminUi.php' ) );
+if ( ! $has_radio_cap( $core_inline ) || ! $has_supports( $core_inline )
+	|| $has_radio_cap( $core_305 ) || $has_switch( $core_305 ) || ! $has_supports( $core_305 )
+	|| $has_radio_cap( $core_switch ) || ! $has_switch( $core_switch ) || ! $has_supports( $core_switch ) ) {
+	fwrite( STDERR, "HOST_GATE: core 1 must declare field.radio_inline; core 2 (3.0.5) must have supports() but neither the capability nor Field::kh_switch; core 3 must have supports() and Field::kh_switch but not the capability.\n" );
 	exit( 2 );
 }
 
@@ -203,7 +211,7 @@ $mutants = static function ( string $html, bool $central, bool $test ): array {
 	return $out;
 };
 
-foreach ( [ '3.0.6' => [ $core_306, true ], '3.0.5' => [ $core_305, false ] ] as $core_label => [ $core, $central ] ) {
+foreach ( [ 'with field.radio_inline' => [ $core_inline, true ], '3.0.5' => [ $core_305, false ], 'with kh_switch, no field.radio_inline' => [ $core_switch, false ] ] as $core_label => [ $core, $central ] ) {
 	foreach ( $cases as $id => $case ) {
 		$test = '1' === (string) ( $case['settings'][ ENV_NAME ] ?? '0' );
 		$html = $render( $core, $case );

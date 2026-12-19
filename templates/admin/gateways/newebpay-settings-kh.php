@@ -11,6 +11,7 @@ use YangSheep\Ecommerce\Admin\Partials\YSAdminLayoutPartial as Layout;
 use YangSheep\Ecommerce\Admin\Partials\YSAdminNavTabsPartial as NavTabs;
 use YangSheep\Ecommerce\Admin\Partials\YSAdminNoticePartial as Notice;
 use YangSheep\Ecommerce\Admin\Partials\YSAdminTextPartial as Text;
+use YangSheep\Ecommerce\Admin\Ui\YSAdminUi;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpaySettings;
 
 $keys = YSNewebpaySettings::SETTING_KEYS;
@@ -21,16 +22,17 @@ $field = static function ( string $name, string $label, array $control, string $
 $toggle = static function ( string $alias, string $label, string $hint = '' ) use ( $field, $keys, $settings ): void {
 	$field( $keys[ $alias ], $label, [ 'type' => 'toggle', 'value' => '1', 'checked' => '1' === (string) ( $settings[ $alias ] ?? '0' ) ], $hint );
 };
-// 執行環境：「正式環境」「測試環境」兩個選項（核心 3.0.6 起並排），選到測試環境時選項下方出灰字；存值照舊 '1'＝測試、'0'＝正式。
-// YS CART 3.0.6 起中央 radio_group 有 inline（並排）與選項的 checked_note（選到才顯示的灰字），跟這兩項同一批加入的是 Field 的開關狀態字（kh_switch），
-// 核心沒有對應的能力名可查，所以看這個方法在不在（不看版本號）。較舊的核心會把 inline、checked_note 默默丟掉，這時照它原本的 radio_group 畫
-// （兩個選項上下排列；它的 class_extra 只收核心自家前綴的 class，Bootstrap 排版工具類會被濾掉），灰字改用選項的 description，只給目前選到的那一項
-// （舊核心沒有依勾選狀態隱藏灰字的樣式）。
+// 執行環境：「正式環境」「測試環境」兩個選項（核心有 field.radio_inline 時並排），選到測試環境時選項下方出灰字；存值照舊 '1'＝測試、'0'＝正式。
+// 中央 radio_group 的 inline（並排）與選項的 checked_note（選到才顯示的灰字）看核心能力名 field.radio_inline（YSAdminUi::supports）；
+// 沒有 supports 的核心退回看同一批加入的 Field 開關狀態字（kh_switch）在不在。都不看版本號。核心不支援時會把 inline、checked_note 默默丟掉，
+// 這時照它原本的 radio_group 畫（兩個選項上下排列；它的 class_extra 只收核心自家前綴的 class，Bootstrap 排版工具類會被濾掉），
+// 灰字改用選項的 description，只給目前選到的那一項（這種核心沒有依勾選狀態隱藏灰字的樣式）。
 $environment = static function ( string $label, string $test_note, string $hint = '' ) use ( $keys, $settings ): void {
 	$name    = $keys['test_mode'];
 	$value   = '1' === (string) ( $settings['test_mode'] ?? '1' ) ? '1' : '0'; // 沒有這個鍵時同舊頁與預設值（default_for）：測試環境。
 	$control = [ 'type' => 'radio_group', 'name' => $name, 'value' => $value ];
-	if ( method_exists( Field::class, 'kh_switch' ) ) {
+	$inline  = method_exists( YSAdminUi::class, 'supports' ) ? YSAdminUi::supports( 'field.radio_inline' ) : method_exists( Field::class, 'kh_switch' );
+	if ( $inline ) {
 		$control['inline']  = true;
 		$control['options'] = [ '0' => esc_html__( '正式環境', 'ys-cart-newebpay' ), '1' => [ 'label' => esc_html__( '測試環境', 'ys-cart-newebpay' ), 'checked_note' => $test_note ] ];
 	} else {
