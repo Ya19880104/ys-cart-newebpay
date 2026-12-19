@@ -58,6 +58,31 @@ function a10_controls( string $html, bool $legacy = false ): array {
 	return $result;
 }
 
+/**
+ * 2026-12-19 具名期望變更（feat/env-radio-1219）：新版後台的執行環境從一個開關改成「正式環境」「測試環境」兩個 radio
+ * （name 同原本的設定鍵，value 0／1，id 為 {鍵}-0／{鍵}-1）。舊頁照舊是一個勾選框。對照舊頁之前，把新版的兩個 radio
+ * 換回舊頁那一個勾選框的形狀（id＝鍵、type checkbox、value 1、checked＝選到測試環境）；radio 本身的事實另外核
+ * （剛好兩個、value 與 id 照順序、剛好一個被選），其餘控制項照舊逐欄相同。
+ *
+ * @param list<array<string,mixed>> $controls a10_controls() 的新版頁結果。
+ * @return array{0:list<array<string,mixed>>,1:bool} 換回後的控制項、radio 事實是否成立（沒有 radio 時為 true）。
+ */
+function a10_env_project( array $controls ): array {
+	$name   = 'ys_ec_newebpay_test_mode';
+	$radios = array_values( array_filter( $controls, static fn( array $row ): bool => $name === $row['name'] && 'radio' === ( $row['type'] ?? '' ) ) );
+	if ( [] === $radios ) {
+		return [ $controls, true ];
+	}
+	$facts = 2 === count( $radios )
+		&& [ '0', '1' ] === array_column( $radios, 'value' )
+		&& [ $name . '-0', $name . '-1' ] === array_column( $radios, 'id' )
+		&& 1 === count( array_filter( array_column( $radios, 'checked' ) ) );
+	$rest  = array_values( array_filter( $controls, static fn( array $row ): bool => ! ( $name === $row['name'] && 'radio' === ( $row['type'] ?? '' ) ) ) );
+	$rest[] = [ 'name' => $name, 'tag' => 'input', 'id' => $name, 'type' => 'checkbox', 'value' => '1', 'checked' => true === $radios[1]['checked'], 'required' => false, 'disabled' => false, 'readonly' => false ];
+	usort( $rest, static fn( $a, $b ) => $a['name'] <=> $b['name'] );
+	return [ $rest, $facts ];
+}
+
 $source = file_get_contents( $root . '/' . $fixture['source'] );
 $template = file_get_contents( $root . '/' . $fixture['kh_template'] );
 a10_check( 'Khamba template uses only Partial emitters; zero handwritten HTML and ysca classes', ! preg_match( '/<[A-Za-z!\/]|ysca-/', $template ) );
@@ -76,7 +101,9 @@ foreach ( $fixture['cases'] as $case ) {
 		a10_check( $label . ' manage_options denial emits no content in either mode', 403 === $kh['status'] && '' === $kh['html'] && '' === $legacy['html'] ); continue;
 	}
 	[ $d, $x ] = a10_dom( $kh['html'] );
-	a10_check( $label . ' Khamba fields preserve id/name/type/value/placeholder/required and constraints', a10_controls( $kh['html'] ) === a10_controls( $legacy['html'], true ) );
+	[ $kh_controls, $env_facts ] = a10_env_project( a10_controls( $kh['html'] ) );
+	a10_check( $label . ' Khamba fields preserve id/name/type/value/placeholder/required and constraints', $kh_controls === a10_controls( $legacy['html'], true ) );
+	a10_check( $label . ' Khamba environment is two radios (values 0/1, ids in order, one checked) where the legacy page has one checkbox', $env_facts );
 	a10_check( $label . ' classic POST URL, action and nonce stay intact', 1 === $x->query( '//form[@method="post" and @action="https://a10.example.test/wp-admin/admin-post.php"]' )->length && 1 === $x->query( '//input[@name="_wpnonce" and @value="fixture-' . $fixture['nonce'] . '"]' )->length );
 	a10_check( $label . ' no ciphertext/secret value is disclosed', ! str_contains( $kh['html'], 'A10-CIPHERTEXT-' ) && 0 === $x->query( '//input[@type="password" and @value!=""]' )->length );
 	a10_check( $label . ' real core Partials produce Khamba card and zero legacy visual classes', $x->query( '//*[contains(concat(" ",normalize-space(@class)," ")," card-x ")]' )->length > 0 && 0 === $x->query( '//*[contains(concat(" ",normalize-space(@class)," ")," card-body ") or contains(concat(" ",normalize-space(@class)," ")," ysca-input ") or contains(concat(" ",normalize-space(@class)," ")," btn-primary ")]' )->length );
@@ -84,6 +111,12 @@ foreach ( $fixture['cases'] as $case ) {
 	// 1.1.0：加 fw-bold、p-2——YS CART 3.0.2 的 Field toggle 標題（YSAdminFieldPartial.php:1320 label.fw-bold）
 	// 與 NavTabs 外框（YSAdminNavTabsPartial.php:473 div.card-x.p-2）；另一條線釘的是較舊的核心 30f0b25。
 	$allowed_classes = explode( ' ', 'alert alert-link alert-success alert-warning align-items-center btn-dark-x btn-soft card-head card-x col-12 col-md-6 col-sm-4 col-sm-8 col-xl-3 d-block d-flex flex-wrap form-check form-check-input form-control form-label form-select form-switch form-text fs-5 fw-bold fw-normal fw-semibold g-3 gap-2 gap-3 mb-0 on p-2 pref-row row sm-btn small tabs text-body-secondary vstack ys-ec-password-toggle ysca-btn ysca-btn--primary ysca-btn--sm ysca-card ysca-description-list ysca-field ysca-kh ysca-notice ysca-notice--success ysca-notice--warning ysca-stack-md ysca-tabs ysca-tabs--navigation' );
+	// 2026-12-19 具名加字（feat/env-radio-1219）：
+	// - 執行環境改成兩個 radio：選項標籤 form-check-label；3.0.6 核心並排 column-gap-4 row-gap-2、選到才顯示的灰字 ysca-radio-note
+	//   （3.0.5 核心的直排 vstack gap-2 原本就在表上）。
+	// - YS CART 3.0.6 核心的開關（v3/306-admin-toggle-ux-1219）：標題與開關同一行 column-gap-3 row-gap-1、開關旁狀態字
+	//   ysca-switch-state__on／__off（外框 form-check-label 同上）。這幾個字只在 3.0.6 核心出現，3.0.5 以前照舊不會有。
+	array_push( $allowed_classes, 'form-check-label', 'column-gap-4', 'row-gap-2', 'ysca-radio-note', 'column-gap-3', 'row-gap-1', 'ysca-switch-state__on', 'ysca-switch-state__off' );
 	$unknown = []; foreach ( $x->query( '//*[@class]' ) as $n ) { foreach ( preg_split( '/\s+/', trim( $n->getAttribute( 'class' ) ), -1, PREG_SPLIT_NO_EMPTY ) as $c ) { if ( ! in_array( $c, $allowed_classes, true ) ) { $unknown[] = $c; } } }
 	a10_check( $label . ' every emitted class belongs to the pinned core vocabulary' . ( [] === $unknown ? '' : ' unknown=' . implode( ',', array_unique( $unknown ) ) ), [] === $unknown );
 	$unnamed = [];

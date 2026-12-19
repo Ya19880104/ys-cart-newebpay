@@ -21,6 +21,24 @@ $field = static function ( string $name, string $label, array $control, string $
 $toggle = static function ( string $alias, string $label, string $hint = '' ) use ( $field, $keys, $settings ): void {
 	$field( $keys[ $alias ], $label, [ 'type' => 'toggle', 'value' => '1', 'checked' => '1' === (string) ( $settings[ $alias ] ?? '0' ) ], $hint );
 };
+// 執行環境：「正式環境」「測試環境」兩個選項（核心 3.0.6 起並排），選到測試環境時選項下方出灰字；存值照舊 '1'＝測試、'0'＝正式。
+// YS CART 3.0.6 起中央 radio_group 有 inline（並排）與選項的 checked_note（選到才顯示的灰字），跟這兩項同一批加入的是 Field 的開關狀態字（kh_switch），
+// 核心沒有對應的能力名可查，所以看這個方法在不在（不看版本號）。較舊的核心會把 inline、checked_note 默默丟掉，這時照它原本的 radio_group 畫
+// （兩個選項上下排列；它的 class_extra 只收核心自家前綴的 class，Bootstrap 排版工具類會被濾掉），灰字改用選項的 description，只給目前選到的那一項
+// （舊核心沒有依勾選狀態隱藏灰字的樣式）。
+$environment = static function ( string $label, string $test_note, string $hint = '' ) use ( $keys, $settings ): void {
+	$name    = $keys['test_mode'];
+	$value   = '1' === (string) ( $settings['test_mode'] ?? '1' ) ? '1' : '0'; // 沒有這個鍵時同舊頁與預設值（default_for）：測試環境。
+	$control = [ 'type' => 'radio_group', 'name' => $name, 'value' => $value ];
+	if ( method_exists( Field::class, 'kh_switch' ) ) {
+		$control['inline']  = true;
+		$control['options'] = [ '0' => esc_html__( '正式環境', 'ys-cart-newebpay' ), '1' => [ 'label' => esc_html__( '測試環境', 'ys-cart-newebpay' ), 'checked_note' => $test_note ] ];
+	} else {
+		$control['options'] = [ '0' => esc_html__( '正式環境', 'ys-cart-newebpay' ), '1' => '1' === $value ? [ 'label' => esc_html__( '測試環境', 'ys-cart-newebpay' ), 'description' => $test_note ] : esc_html__( '測試環境', 'ys-cart-newebpay' ) ];
+	}
+	Field::open( [ 'label' => $label, 'for' => $name, 'control' => $control, 'hint' => $hint ] );
+	Field::close();
+};
 
 Layout::stack_open();
 if ( $saved ) {
@@ -38,14 +56,14 @@ $hidden = [ 'action' => 'ys_ec_newebpay_save_settings', 'ys_ec_newebpay_tab' => 
 Form::render( [
 	'action' => admin_url( 'admin-post.php' ),
 	'hidden' => $hidden,
-	'body' => static function () use ( $settings, $hash_key_is_set, $hash_iv_is_set, $nonce_action, $tab, $keys, $field, $toggle, $notify_url, $return_url, $store_callback_url, $shipping_notify_url ): void {
+	'body' => static function () use ( $settings, $hash_key_is_set, $hash_iv_is_set, $nonce_action, $tab, $keys, $field, $toggle, $environment, $notify_url, $return_url, $store_callback_url, $shipping_notify_url ): void {
 		wp_nonce_field( $nonce_action );
 		Card::open( [ 'title' => YSNewebpaySettings::TABS[ $tab ] ] );
 		Layout::stack_open();
 		switch ( $tab ) {
 			case 'api':
 				$toggle( 'enabled', esc_html__( '啟用 NewebPay', 'ys-cart-newebpay' ) );
-				$toggle( 'test_mode', esc_html__( '測試模式（Sandbox）', 'ys-cart-newebpay' ), esc_html__( '正式上線前請保持測試模式，並使用藍新測試商店資料。', 'ys-cart-newebpay' ) );
+				$environment( esc_html__( '執行環境', 'ys-cart-newebpay' ), esc_html__( '目前為測試環境，不會產生實際扣款，也不會建立實際託運單。', 'ys-cart-newebpay' ), esc_html__( '正式上線前請保持測試環境，並使用藍新測試商店資料。', 'ys-cart-newebpay' ) );
 				$field( $keys['merchant_id'], esc_html__( '商店代號（Merchant ID）', 'ys-cart-newebpay' ), [ 'type' => 'input', 'value' => (string) ( $settings['merchant_id'] ?? '' ), 'attrs' => [ 'autocomplete' => 'off' ] ] );
 				foreach ( [ 'hash_key' => [ 'Hash Key', $hash_key_is_set ], 'hash_iv' => [ 'Hash IV', $hash_iv_is_set ] ] as $alias => [ $label, $is_set ] ) {
 					$field( $keys[ $alias ], $label, [ 'type' => 'input', 'input_type' => 'password', 'value' => '', 'attrs' => [ 'autocomplete' => 'new-password', 'placeholder' => $is_set ? esc_html__( '已儲存，留空不變更', 'ys-cart-newebpay' ) : '' ] ] );

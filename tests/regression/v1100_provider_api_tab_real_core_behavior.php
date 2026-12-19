@@ -170,6 +170,17 @@ namespace {
 		'disabled-unchanged' => [ '0', false, [], '1', '1' ],
 	];
 
+	// 2026-12-19（feat/env-radio-1219）：新版後台的執行環境改成「正式環境」「測試環境」兩個選項，選正式會送 '0'。
+	// 存檔看送出的值：只有 '1' 存測試環境，其他（'0'、沒送、陣列、別的字）都存 '0'；沒送照舊是 '0'（舊版後台的勾選框不勾就是沒送）。
+	// [ 原值, 送出的值（null＝沒送）, 預期存值 ]
+	$env_cases = [
+		'env-radio-live' => [ '1', '0', '0' ],
+		'env-radio-test' => [ '0', '1', '1' ],
+		'env-absent'     => [ '1', null, '0' ],
+		'env-array'      => [ '1', [ '1' ], '0' ],
+		'env-other-text' => [ '1', 'on', '0' ],
+	];
+
 	$options = getopt( '', [ 'core-root:', 'scenario:' ] );
 	$core = $options['core-root'] ?? getenv( 'YS_CART_CORE_ROOT' );
 	$core_source = is_string( $core ) ? rtrim( $core, '/\\' ) . '/src' : '';
@@ -221,6 +232,44 @@ namespace {
 			$error = get_class( $throwable ) . ': ' . $throwable->getMessage();
 		}
 		echo json_encode( [ 'notice' => $out, 'error' => $error ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE ), PHP_EOL;
+		exit( 0 );
+	}
+
+	if ( isset( $options['scenario'], $env_cases[ $options['scenario'] ] ) ) {
+		// 執行環境存檔：供應商原本就開著、這次也勾啟用（不切換核心開關），只看測試模式那一列存成什麼。
+		[ $env_before, $env_post, $env_expected ] = $env_cases[ $options['scenario'] ];
+		$addon_dir = dirname( __DIR__, 2 ) . '/';
+		define( 'ABSPATH', __DIR__ . '/' );
+		define( 'YS_ECOMMERCE_TABLE_PREFIX', 'ys_ec_' );
+		define( 'YS_CART_NEWEBPAY_DIR', $addon_dir );
+		define( 'YS_CART_NEWEBPAY_BASENAME', 'ys-cart-newebpay/ys-cart-newebpay.php' );
+		define( 'YS_CART_NEWEBPAY_VERSION', '1.1.0' );
+		$wpdb = new NewebpayApiTabTestDb();
+		require $registry_file;
+		require $lifecycle_file;
+		require $addon_dir . 'src/Plugin.php';
+		require $addon_dir . 'src/Gateway/Newebpay/YSNewebpaySettings.php';
+		YSEcommerce::$rows = [
+			PROVIDER_KEY => '1',
+			'ys_ec_newebpay_enabled' => '1',
+			'ys_methods_payment_state' => '{"other_gw":{"enabled":true,"order":1,"provider_id":"other"}}',
+			'ys_methods_shipping_state' => '{"other_ship":{"enabled":true,"order":1,"provider_id":"other"}}',
+		] + array_combine( API_KEYS, [ $env_before, 'OLD', 'enc:OLDKEY', 'enc:OLDIV' ] );
+		$_POST = [ 'ys_ec_newebpay_tab' => 'api', 'ys_ec_newebpay_enabled' => '1', 'ys_ec_newebpay_merchant_id' => 'OLD' ];
+		if ( null !== $env_post ) {
+			$_POST['ys_ec_newebpay_test_mode'] = $env_post;
+		}
+		$saved = null;
+		$error = null;
+		try {
+			YSNewebpaySettings::handle_save();
+		} catch ( NewebpayApiTabTestRedirect $redirect ) {
+			parse_str( (string) parse_url( $redirect->getMessage(), PHP_URL_QUERY ), $query );
+			$saved = $query['saved'] ?? null;
+		} catch ( \Throwable $throwable ) {
+			$error = get_class( $throwable ) . ': ' . $throwable->getMessage();
+		}
+		echo json_encode( [ 'saved' => $saved, 'error' => $error, 'test_mode' => YSEcommerce::$rows['ys_ec_newebpay_test_mode'] ?? null, 'expected' => $env_expected ], JSON_THROW_ON_ERROR ), PHP_EOL;
 		exit( 0 );
 	}
 
@@ -332,6 +381,34 @@ namespace {
 		} else {
 			++$fail;
 			echo "FAIL {$scenario}: expected ", json_encode( $expected ), ", rc={$rc}, stdout=", trim( $stdout ), ', stderr=', trim( $stderr ), PHP_EOL;
+		}
+	}
+
+	// 2026-12-19：執行環境存檔看值（見上面 $env_cases）。
+	foreach ( $env_cases as $scenario => [ $env_before, $env_post, $env_expected ] ) {
+		$process = proc_open(
+			[ PHP_BINARY, '-n', '-d', 'sys_temp_dir=' . sys_get_temp_dir(), __FILE__, '--core-root', $core, '--scenario', $scenario ],
+			[ 0 => [ 'pipe', 'r' ], 1 => [ 'pipe', 'w' ], 2 => [ 'pipe', 'w' ] ],
+			$pipes
+		);
+		if ( ! is_resource( $process ) ) {
+			fwrite( STDERR, "Could not start the offline test worker.\n" );
+			exit( 2 );
+		}
+		fclose( $pipes[0] );
+		$stdout = stream_get_contents( $pipes[1] );
+		$stderr = stream_get_contents( $pipes[2] );
+		fclose( $pipes[1] );
+		fclose( $pipes[2] );
+		$rc     = proc_close( $process );
+		$actual = json_decode( (string) $stdout, true );
+		// 送的是陣列時 sanitize 前就要擋下，不能出轉型警告（stderr 要空）。
+		if ( 0 === $rc && '' === $stderr && is_array( $actual ) && null === $actual['error'] && '1' === $actual['saved'] && $env_expected === $actual['test_mode'] ) {
+			++$pass;
+			echo "PASS {$scenario} (before {$env_before}, saved test_mode {$env_expected})\n";
+		} else {
+			++$fail;
+			echo "FAIL {$scenario}: expected test_mode {$env_expected}, rc={$rc}, stdout=", trim( (string) $stdout ), ', stderr=', trim( (string) $stderr ), PHP_EOL;
 		}
 	}
 
