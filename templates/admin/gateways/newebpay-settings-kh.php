@@ -43,7 +43,11 @@ $environment = static function ( string $label, string $test_note, string $hint 
 };
 
 Layout::stack_open();
-if ( $saved ) {
+// 存檔成功：核心有中央浮出通知時只交給它（右下浮出，送出後由核心從網址拿掉兩個存檔參數），不放頁首帶框提示；
+// 沒有的核心照舊畫帶框提示。存檔失敗的浮出通知由設定頁送出，紅字印在下面表單卡片的最上面。
+if ( $saved && $save_feedback ) {
+	Notice::feedback( [ 'tone' => 'success', 'text' => __( '設定已儲存。', 'ys-cart-newebpay' ), 'query_keys' => [ 'saved', 'ys_ec_newebpay_saved' ] ] );
+} elseif ( $saved ) {
 	Notice::render( [ 'tone' => 'success', 'text' => esc_html__( '設定已儲存。', 'ys-cart-newebpay' ) ] );
 }
 if ( '1' !== (string) ( $settings['enabled'] ?? '0' ) ) {
@@ -58,10 +62,13 @@ $hidden = [ 'action' => 'ys_ec_newebpay_save_settings', 'ys_ec_newebpay_tab' => 
 Form::render( [
 	'action' => admin_url( 'admin-post.php' ),
 	'hidden' => $hidden,
-	'body' => static function () use ( $settings, $hash_key_is_set, $hash_iv_is_set, $nonce_action, $tab, $keys, $field, $toggle, $environment, $notify_url, $return_url, $store_callback_url, $shipping_notify_url ): void {
+	'body' => static function () use ( $settings, $hash_key_is_set, $hash_iv_is_set, $nonce_action, $tab, $keys, $field, $toggle, $environment, $notify_url, $return_url, $store_callback_url, $shipping_notify_url, $save_failure ): void {
 		wp_nonce_field( $nonce_action );
 		Card::open( [ 'title' => YSNewebpaySettings::TABS[ $tab ] ] );
 		Layout::stack_open();
+		if ( '' !== $save_failure ) {
+			Notice::line( [ 'tone' => 'danger', 'text' => $save_failure ] );
+		}
 		switch ( $tab ) {
 			case 'api':
 				$toggle( 'enabled', esc_html__( '啟用 NewebPay', 'ys-cart-newebpay' ) );

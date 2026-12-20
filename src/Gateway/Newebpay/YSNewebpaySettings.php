@@ -92,7 +92,9 @@ final class YSNewebpaySettings {
 	/**
 	 * API 分頁關閉藍新並存檔後，handle_save() 導到 YS CART 的供應商管理頁（藍新設定頁只在啟用時註冊，導回那頁會是
 	 * 「沒有存取權限」）。YS CART 的供應商切換只帶 ys_ec_provider_updated=1、不印通知，所以「已儲存」由這裡在那一頁印。
-	 * 掛 admin_notices、帶 WordPress 通知外框，讓 YS CART 的通知搬移規則收進頁內（同 YS CART 的 YSPaymentListBadNotice）。
+	 * 核心有中央浮出通知（YSAdminNoticePartial::feedback）時只交給它：右下浮出、不放帶框提示，送出後由核心從網址拿掉
+	 * ys_ec_newebpay_disabled，重新整理不會再跳。沒有的核心照舊掛 admin_notices、帶 WordPress 通知外框，讓 YS CART 的
+	 * 通知搬移規則收進頁內（同 YS CART 的 YSPaymentListBadNotice）。
 	 */
 	public static function render_disabled_notice(): void {
 		if ( ! current_user_can( 'manage_options' ) ) {
@@ -108,7 +110,13 @@ final class YSNewebpaySettings {
 
 		$message = __( '藍新設定已儲存，藍新已停用。', 'ys-cart-newebpay' );
 		// 中央通知元件會自己跳脫文字；原生通知照原樣輸出，要先跳脫。
-		if ( class_exists( YSAdminNoticePartial::class ) ) {
+		if ( method_exists( YSAdminNoticePartial::class, 'feedback' ) ) {
+			YSAdminNoticePartial::feedback( [
+				'tone'       => 'success',
+				'text'       => $message,
+				'query_keys' => [ self::DISABLED_NOTICE_ARG ],
+			] );
+		} elseif ( class_exists( YSAdminNoticePartial::class ) ) {
 			YSAdminNoticePartial::render( [
 				'tone'            => 'success',
 				'text'            => $message,
@@ -403,6 +411,12 @@ final class YSNewebpaySettings {
 		$save_status         = isset( $_GET['saved'] ) && is_string( $_GET['saved'] ) ? sanitize_key( wp_unslash( $_GET['saved'] ) ) : null;
 		$save_failed         = '0' === $save_status;
 		$saved               = ! $save_failed && ( '1' === $save_status || isset( $_GET['ys_ec_newebpay_saved'] ) );
+		$rebuilt             = method_exists( YSAdminAssets::class, 'is_rebuilt_request' ) && YSAdminAssets::is_rebuilt_request();
+		// 新版後台、核心有中央浮出通知（feedback）與原位一行字（line）時，存檔結果不放頁首帶框提示：成功只交給右下浮出通知
+		// （樣板送出）；失敗是浮出通知加上表單卡片最上面一行紅字（$save_failure，樣板印）。浮出通知送出後由核心從網址拿掉
+		// 存檔參數，重新整理不會再跳。核心沒有這兩個方法、或是舊版後台時，照舊畫帶框提示。
+		$save_feedback       = $rebuilt && method_exists( YSAdminNoticePartial::class, 'feedback' ) && method_exists( YSAdminNoticePartial::class, 'line' );
+		$save_failure        = '';
 		$notify_url          = YSNewebpayCallbackControllerProxy::notify_url();
 		$return_url          = YSNewebpayCallbackControllerProxy::return_url();
 		$store_callback_url  = rest_url( 'ys-ecommerce/v1/newebpay/store-callback' );
@@ -417,7 +431,10 @@ final class YSNewebpaySettings {
 				? __( '未能儲存藍新啟用狀態，這次的 API 設定都沒有儲存。請重新載入本頁後再試。', 'ys-cart-newebpay' )
 				: __( '未能儲存藍新付款或物流方式。請重新載入本頁後再試。', 'ys-cart-newebpay' );
 			// 中央通知元件會自己跳脫文字；原生通知照原樣輸出，要先跳脫。
-			if ( class_exists( YSAdminNoticePartial::class ) ) {
+			if ( $save_feedback ) {
+				$save_failure = $message;
+				YSAdminNoticePartial::feedback( [ 'tone' => 'danger', 'text' => $message, 'query_keys' => [ 'saved' ] ] );
+			} elseif ( class_exists( YSAdminNoticePartial::class ) ) {
 				YSAdminNoticePartial::render( [ 'tone' => 'danger', 'text' => $message ] );
 			} elseif ( function_exists( 'wp_admin_notice' ) ) {
 				wp_admin_notice( esc_html( $message ), [ 'type' => 'error' ] );
@@ -434,7 +451,7 @@ final class YSNewebpaySettings {
 		}
 
 		$template = dirname( __DIR__, 3 ) . '/templates/admin/gateways/newebpay-settings.php';
-		if ( method_exists( YSAdminAssets::class, 'is_rebuilt_request' ) && YSAdminAssets::is_rebuilt_request() ) {
+		if ( $rebuilt ) {
 			$template = dirname( __DIR__, 3 ) . '/templates/admin/gateways/newebpay-settings-kh.php';
 		}
 		if ( is_readable( $template ) ) {

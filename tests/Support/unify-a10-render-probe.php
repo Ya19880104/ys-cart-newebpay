@@ -110,6 +110,12 @@ namespace {
 	if ( 'kh' === $a10_mode && false !== $core_root && is_file( $core_root . '/src/Admin/Partials/YSAdminTextPartial.php' ) ) {
 		require_once $core_root . '/src/Admin/Partials/YSAdminTextPartial.php';
 	}
+	// 同上：存檔結果用 class_exists／method_exists 看中央通知元件（YSAdminNoticePartial 與它的 feedback、line），
+	// 正式環境的 autoload 會載入；V3 核心一定有這個元件，kh 與 v3-legacy（V3 核心、重做頁判斷為假）先載入真的元件。
+	// core2／missing-class 照舊不載。
+	if ( in_array( $a10_mode, [ 'kh', 'v3-legacy' ], true ) && false !== $core_root && is_file( $core_root . '/src/Admin/Partials/YSAdminNoticePartial.php' ) ) {
+		require_once $core_root . '/src/Admin/Partials/YSAdminNoticePartial.php';
+	}
 	// 同上：執行環境用 method_exists( YSAdminUi::class, 'supports' ) 看核心有沒有能力名查詢，正式環境的 autoload 會載入
 	// YSAdminUi（3.0.0 起都有 supports），探針的後備 autoloader 不會；kh 模式先載入真的 YSAdminUi，與正式環境相同。
 	if ( 'kh' === $a10_mode && false !== $core_root && is_file( $core_root . '/src/Admin/Ui/YSAdminUi.php' ) ) {
