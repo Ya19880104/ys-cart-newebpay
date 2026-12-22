@@ -139,6 +139,11 @@ namespace {
 		define( 'YS_CART_NEWEBPAY_VERSION', 'fixture-addon' );
 		define( 'YS_CART_NEWEBPAY_BASENAME', 'ys-cart-newebpay/ys-cart-newebpay.php' );
 	}
+	if ( $a10_case['payment_lifecycle'] ?? false ) {
+		// 1.1.2：設定頁用 method_exists() 看 YS CART 能不能把先前的付款入帳，正式環境的 autoload 會載入付款生命週期類別；
+		// 只有指定的情境載入真的類別，其他情境照舊是「沒有」。
+		require_once $core_root . '/src/Services/Payment/YSPaymentLifecycleService.php';
+	}
 	require $addon_root . '/' . $config['source'];
 	$class = $config['class'];
 	$class::register();

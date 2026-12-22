@@ -8,11 +8,12 @@ use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayClient;
 defined( 'ABSPATH' ) || exit;
 
 final class YSNewebpayTestConnectionController {
-	public const NAMESPACE = StorefrontRouteRegistrar::NAMESPACE;
-
 	public static function register_routes(): void {
 		register_rest_route(
-			self::NAMESPACE,
+			// PHP 8.6 棄用名為 namespace 的類別常數，YS CART 新版改叫 REST_NAMESPACE；較舊的版本只有原本的名稱。
+			defined( StorefrontRouteRegistrar::class . '::REST_NAMESPACE' )
+				? StorefrontRouteRegistrar::REST_NAMESPACE
+				: StorefrontRouteRegistrar::NAMESPACE,
 			'/admin/newebpay/test-connection',
 			[
 				'methods'             => 'POST',

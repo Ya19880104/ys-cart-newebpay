@@ -9,6 +9,14 @@
             "cases_repinned": 15,
             "reason": "核心 3.0.6 編號統一（tradeno）在設定頁加了舊核心提示「編號統一需要核心 3.0.6，目前沿用舊格式。」，決定保留。core 2.x 輸出多這一行 <p class=\"description\">，拿掉這一行後與原釘值逐位元組相同；其餘內容不變。",
             "scope": "cases[].sha256、output_bytes（各 +84）、output_lf（不變）；parent 照舊描述原始父版。"
+        },
+        {
+            "date": "2026-12-22",
+            "branch": "release/1.1.2-1222",
+            "core": "15cd8385",
+            "cases_repinned": 15,
+            "reason": "YS CART 沒有先前付款的入帳入口時，設定頁多一行灰字「先前送出的付款要自動入帳，請把 YS CART 更新到 3.0.6 以上。」。core 2.x 輸出多這一行 <p class=\"description\">，拿掉這一行後與上一版釘值逐位元組相同；其餘內容不變。",
+            "scope": "cases[].sha256、output_bytes（各 +106）、output_lf（不變）；parent 照舊描述原始父版。"
         }
     ],
     "page": "ys-provider-newebpay",
@@ -32,8 +40,8 @@
                 "tab": "api"
             },
             "status": 200,
-            "sha256": "95361c67f8eaf393cded2f48ee7ba3b6de2515b92db49e846ae073645bfbd0b8",
-            "output_bytes": 4556,
+            "sha256": "cd79d98d9918dbc10a38d5d39b6720a7ea7f285711753703426e8bba35b07d9c",
+            "output_bytes": 4662,
             "output_crlf": 0,
             "output_lf": 113
         },
@@ -65,8 +73,8 @@
                 "saved": "1"
             },
             "status": 200,
-            "sha256": "bc8b982d6e295b4c4e75f7620845873ec10b80148a7264adc6116c068b256399",
-            "output_bytes": 4626,
+            "sha256": "6878adabd0edf8825f97c42e8ce0d0e5fe8eb0ae0c408109341c97466dae3d26",
+            "output_bytes": 4732,
             "output_crlf": 0,
             "output_lf": 113
         },
@@ -80,8 +88,8 @@
                 "tab": "payment"
             },
             "status": 200,
-            "sha256": "95c9544ca39024befe742ad54c892d02b30b867973aa10ff1bd332cb1429b6bd",
-            "output_bytes": 5429,
+            "sha256": "d0a50042a9fbba6d6ae83dcdcffbf709b4c3ba4d5853217bd0f3550f2c64cfb9",
+            "output_bytes": 5535,
             "output_crlf": 0,
             "output_lf": 132
         },
@@ -113,8 +121,8 @@
                 "saved": "1"
             },
             "status": 200,
-            "sha256": "57ddfb755d342560eb60ff13426591be04712e3edc43d72c667f3d57f6e89c78",
-            "output_bytes": 5474,
+            "sha256": "2edf07d865f886a8863e6856fcf9b91db090859ff341b4d8111cc623c261e1c9",
+            "output_bytes": 5580,
             "output_crlf": 0,
             "output_lf": 132
         },
@@ -128,8 +136,8 @@
                 "tab": "shipping"
             },
             "status": 200,
-            "sha256": "2b34861b4213808a45ff191f2dea0da52694223fd4146c7d0ede38e30050794e",
-            "output_bytes": 5427,
+            "sha256": "f40c991091496a30e5c04e957ab7ffb2f16ace022403fb719787fdd066d8b8ea",
+            "output_bytes": 5533,
             "output_crlf": 0,
             "output_lf": 124
         },
@@ -161,8 +169,8 @@
                 "saved": "1"
             },
             "status": 200,
-            "sha256": "62031c501652e06359c0c4fdbc41f52394708b266f0eb84134d07c0567dfb12b",
-            "output_bytes": 5400,
+            "sha256": "b72dda832950aedcfd375268c887abd57df4af482a3c5eca620dfd49baab0ff2",
+            "output_bytes": 5506,
             "output_crlf": 0,
             "output_lf": 124
         },
@@ -176,8 +184,8 @@
                 "tab": "installment"
             },
             "status": 200,
-            "sha256": "36c72b3709132707b812edcc93bf68062cf72510a1b8f320cb653d8a9b75b0ba",
-            "output_bytes": 3310,
+            "sha256": "c7acbdc1563c256210d53bd85a25b2fe60030408d085f18d07163bcd5d30590c",
+            "output_bytes": 3416,
             "output_crlf": 0,
             "output_lf": 86
         },
@@ -209,8 +217,8 @@
                 "saved": "1"
             },
             "status": 200,
-            "sha256": "26a024c419fb0acd7e23e6b2a0bbf1acd0942606c9ef705c3ae7a27fa023faac",
-            "output_bytes": 3265,
+            "sha256": "834ff36adab7b30abfc83a49b9995520ebde386bc33102799bd9bc0be0726b97",
+            "output_bytes": 3371,
             "output_crlf": 0,
             "output_lf": 86
         },
@@ -224,8 +232,8 @@
                 "tab": "callbacks"
             },
             "status": 200,
-            "sha256": "738f3f2b1b24757e338c55e5cf89b25c2f450649af44a8a55ebbeb5866ab73fe",
-            "output_bytes": 3726,
+            "sha256": "3b99071de6fae369ac306846de709a9f2e674b89cf6001b5f49a813ef6364daa",
+            "output_bytes": 3832,
             "output_crlf": 0,
             "output_lf": 91
         },
@@ -257,8 +265,8 @@
                 "saved": "1"
             },
             "status": 200,
-            "sha256": "f39207ae9f41477eadca093bb6f157f224f35aac757a9f92ab73c6d7be7ff459",
-            "output_bytes": 3663,
+            "sha256": "caaa7c8d494b19224e23b716a67611ea643210418b86c9c84d44332d69560cc2",
+            "output_bytes": 3769,
             "output_crlf": 0,
             "output_lf": 91
         },
@@ -272,8 +280,8 @@
                 "tab": "log"
             },
             "status": 200,
-            "sha256": "a2c80bef56ea8c9cfab41a149374289cbad81699e38b6931c08f2c79c4f4cce4",
-            "output_bytes": 3054,
+            "sha256": "b0401d07f9ec5cf3d2c5dc7b8df7baa5b70dc8310b1d018d468bbe3b444ac96f",
+            "output_bytes": 3160,
             "output_crlf": 0,
             "output_lf": 81
         },
@@ -305,8 +313,8 @@
                 "saved": "1"
             },
             "status": 200,
-            "sha256": "d937de3745036e3b5745aad3713a377823e5403ef1bc12797d0570d402958c2c",
-            "output_bytes": 3009,
+            "sha256": "178c733a9c47319060b43a8ffd00bd9f309bc060d13b88579ce44ac724fa6cc0",
+            "output_bytes": 3115,
             "output_crlf": 0,
             "output_lf": 81
         },
@@ -337,8 +345,8 @@
                 "tab": "bogus"
             },
             "status": 200,
-            "sha256": "b52ec776e5035e084f950e4e30924122e75bd1f308cd1a18bfa914b88ffc9f29",
-            "output_bytes": 4495,
+            "sha256": "05f0b6267179508ffb440a3598a370e722f7f85c7561e3384acfe71a5e83c604",
+            "output_bytes": 4601,
             "output_crlf": 0,
             "output_lf": 111
         },
@@ -369,8 +377,8 @@
                 "tab": "api"
             },
             "status": 200,
-            "sha256": "682c26cadefc9a4a782a3b362ad256a3a2fe36a64d3eeaca62ecf24851496a14",
-            "output_bytes": 4468,
+            "sha256": "9ba2f3ee3d4d4cec31e78bf2a8798730ce65eb898eb27403b26a9ac30ccbd1df",
+            "output_bytes": 4574,
             "output_crlf": 0,
             "output_lf": 111
         },
@@ -401,8 +409,8 @@
                 "tab": "api"
             },
             "status": 200,
-            "sha256": "b1d06c423c5d5a0d76af52cab4d801731e6de1d128b82e8611bca9000717ded7",
-            "output_bytes": 4468,
+            "sha256": "f919df20a280e42e15c27bf631410f2608d9b1134d91c04572f108b80f68a99a",
+            "output_bytes": 4574,
             "output_crlf": 0,
             "output_lf": 111
         },

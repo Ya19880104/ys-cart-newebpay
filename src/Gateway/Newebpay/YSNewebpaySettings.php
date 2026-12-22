@@ -6,6 +6,7 @@ use YangSheep\Ecommerce\Admin\Partials\YSAdminNoticePartial;
 use YangSheep\Ecommerce\Admin\YSAdminApp;
 use YangSheep\Ecommerce\Admin\YSAdminAssets;
 use YangSheep\Ecommerce\Admin\Partials\YSAdminTextPartial;
+use YangSheep\Ecommerce\Services\Payment\YSPaymentLifecycleService;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentMerchantTradeNo;
 use YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState;
 use YangSheep\Ecommerce\Services\Checkout\YSCheckoutAllowlistMerge;
@@ -442,12 +443,11 @@ final class YSNewebpaySettings {
 		}
 
 		if ( ! is_callable( [ YSPaymentMerchantTradeNo::class, 'index_issued_reference' ] ) ) {
-			$text = __( '編號統一需要核心 3.0.6，目前沿用舊格式。', 'ys-cart-newebpay' );
-			if ( is_callable( [ YSAdminTextPartial::class, 'render' ] ) ) {
-				YSAdminTextPartial::render( [ 'text' => $text, 'tag' => 'p', 'tone' => 'muted' ] );
-			} else {
-				echo '<p class="description">' . esc_html( $text ) . '</p>';
-			}
+			self::render_core_note( __( '編號統一需要核心 3.0.6，目前沿用舊格式。', 'ys-cart-newebpay' ) );
+		}
+		// 看 YS CART 有沒有先前付款的入帳入口（YSNewebpaySupersededCredit 用的那一支），不比版本字串。
+		if ( ! method_exists( YSPaymentLifecycleService::class, 'credit_superseded_payment' ) ) {
+			self::render_core_note( __( '先前送出的付款要自動入帳，請把 YS CART 更新到 3.0.6 以上。', 'ys-cart-newebpay' ) );
 		}
 
 		$template = dirname( __DIR__, 3 ) . '/templates/admin/gateways/newebpay-settings.php';
@@ -463,6 +463,15 @@ final class YSNewebpaySettings {
 		if ( class_exists( YSAdminApp::class ) ) {
 			YSAdminApp::close();
 		}
+	}
+
+	/** YS CART 較舊、少了某項功能時的一行灰字。 */
+	private static function render_core_note( string $text ): void {
+		if ( is_callable( [ YSAdminTextPartial::class, 'render' ] ) ) {
+			YSAdminTextPartial::render( [ 'text' => $text, 'tag' => 'p', 'tone' => 'muted' ] );
+			return;
+		}
+		echo '<p class="description">' . esc_html( $text ) . '</p>';
 	}
 
 	public static function get_nonce_action(): string {
