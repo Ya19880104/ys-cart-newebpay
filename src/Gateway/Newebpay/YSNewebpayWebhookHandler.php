@@ -17,6 +17,9 @@ if ( ! class_exists( YSNewebpayPaymentAttempt::class, false ) ) {
 if ( ! class_exists( YSNewebpayStoreNotice::class, false ) ) {
 	require_once __DIR__ . '/YSNewebpayStoreNotice.php';
 }
+if ( ! class_exists( YSNewebpaySupersededCredit::class, false ) ) {
+	require_once __DIR__ . '/YSNewebpaySupersededCredit.php';
+}
 
 /**
  * 藍新回呼（Notify／Return）落帳。每個結果都帶 `ack`：這份回呼的處理結果是否已有落盤證據。
@@ -33,6 +36,9 @@ if ( ! class_exists( YSNewebpayStoreNotice::class, false ) ) {
  * 店家信（YSNewebpayStoreNotice）：舊嘗試與不認得號碼的已付款（重複付款、關單後繳舊號碼），在付款明細認領「已通知」，
  * 認領到的這一份才寄，同一筆恰好一封。Core 拒收的不寄：已結束訂單的收款由 YS CART 自己寄；台灣的金流金額沒有小數，
  * 金額不符的拒收不會發生。寄不出不影響 ack。
+ *
+ * 舊嘗試的已付款（1.1.2 起）：YS CART 3.0.6 有 credit_superseded_payment() 時，訂單還在等付款或已關單的，
+ * 先交 YS CART 入帳（YSNewebpaySupersededCredit）；其他照上面記帳本、訂單事件與店家信。
  */
 final class YSNewebpayWebhookHandler {
 	private const OFFLINE_PAYMENT_TYPES = [ 'VACC', 'CVS', 'BARCODE' ];
@@ -327,9 +333,11 @@ final class YSNewebpayWebhookHandler {
 	}
 
 	/**
-	 * 號碼不是目前嘗試：舊嘗試的已付款記進遲到付款帳本與訂單事件（不轉狀態、不碰目前嘗試），第一次落帳時寄恰好一封店家信；
+	 * 號碼不是目前嘗試：舊嘗試的已付款先交 YS CART 入帳（YSNewebpaySupersededCredit：訂單還在等付款或已關單，關單前有沒有收過款由 YS CART 分辨；
+	 * 入帳成已付款時發一次狀態變更 action）。沒有交或 YS CART 不收的，記進遲到付款帳本與訂單事件（不轉狀態、不碰目前嘗試），
+	 * 第一次落帳時寄恰好一封店家信（YS CART 已寄店家信的不另寄）；
 	 * 舊嘗試的其他回呼只留 log；不認得的號碼記 error log，已付款另記訂單事件＋CRITICAL，並認領「已通知」後寄恰好一封店家信。
-	 * 都不呼叫 lifecycle、不發狀態變更 action。
+	 * 這些都不呼叫 lifecycle、不發狀態變更 action。
 	 *
 	 * @return array{success:bool,ack:bool,action:string,mapped:string,message:string}
 	 */
@@ -385,6 +393,31 @@ final class YSNewebpayWebhookHandler {
 			];
 		}
 
+		// 先交 YS CART 入帳（訂單還在等付款或已關單）；沒有交或 YS CART 不收的照下面原本的做法。
+		$credit = YSNewebpaySupersededCredit::settle(
+			$order_id,
+			$payload,
+			$merchant_order_no,
+			$trade_no,
+			static fn ( string $gateway_id ): YSPaymentDetailDTO => self::build_detail_dto( $payload, $gateway_id )
+		);
+		if ( YSNewebpaySupersededCredit::HANDLED === $credit['decision'] ) {
+			if ( YSNewebpaySupersededCredit::ACTION_CREDITED === $credit['action'] ) {
+				do_action( 'ys_newebpay_payment_status_changed', $order_id, $payload, $credit['action'], $mapped );
+			}
+			return [
+				'success' => $credit['ack'],
+				'ack'     => $credit['ack'],
+				'action'  => $credit['action'],
+				'mapped'  => $mapped,
+				'message' => $credit['ack']
+					? 'Payment for a previous attempt settled by YS CART.'
+					: 'Payment for a previous attempt was not confirmed by YS CART.',
+			];
+		}
+		// YS CART 已寄店家信（關單前已收過款、已關單而金額不符）時，帳本與訂單事件照記，不另寄藍新店家信。
+		$notify_store = YSNewebpaySupersededCredit::RECORD === $credit['decision'];
+
 		$content   = (string) wp_json_encode( $payload );
 		$entry_key = '' !== $trade_no ? $trade_no : 'sha256:' . hash( 'sha256', $content );
 		$outcome   = YSNewebpayPaymentAttempt::record_late_settlement(
@@ -419,7 +452,7 @@ final class YSNewebpayWebhookHandler {
 			// 店家信（重複付款請退款、關單後繳舊號碼請核對）另在付款明細認領「已通知」，認領到的這一份才寄恰好一封，
 			// 不看帳本這一次是不是新記：帳本其實已寫入、但讀回時同一列被別的寫入改過而回報失敗的，藍新重送時也會補寄一封。
 			$ack = 'failed' !== $outcome
-				&& self::notify_store_once(
+				&& ( ! $notify_store || self::notify_store_once(
 					YSNewebpayStoreNotice::REASON_RETIRED,
 					$order_id,
 					YSNewebpayPaymentAttempt::late_event_key( $merchant_order_no, $entry_key ),
@@ -427,7 +460,7 @@ final class YSNewebpayWebhookHandler {
 					$merchant_order_no,
 					$trade_no,
 					$source
-				);
+				) );
 		}
 
 		return [
