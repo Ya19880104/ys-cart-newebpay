@@ -149,6 +149,8 @@ namespace {
 	}
 	function current_time( string $type ): string { return '2026-11-21 12:00:00'; }
 	function sanitize_text_field( string $value ): string { return trim( $value ); }
+	// YS CART 3.0.6 的物流狀態名稱走 __()。
+	function __( string $text, string $domain = 'default' ): string { return $text; }
 	function wp_json_encode( mixed $value, int $flags = 0 ): string|false { return json_encode( $value, $flags | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ); }
 	function apply_filters( string $name, mixed $value, mixed ...$args ): mixed {
 		if ( 'ys_ec_shipping_carrier_adapter' === $name && 'newebpay' === ( $args[0] ?? '' ) ) {
@@ -376,12 +378,13 @@ namespace YangSheep\Ecommerce\Services\Shipping {
 
 			/**
 			 * 照核心：只看有沒有作廢中的嘗試列；舊式本機取消（只有物流單的 is_cancelled／status，沒有嘗試列）仍回 current。
-			 * 測具用 $callback_authority 指定回傳值。
+			 * 測具用 $callback_authority 指定回傳值。第三個參數照核心是傳參考，帶回現行物流單。
 			 */
-			public static function label_callback_authority( int $order_id, int $label_id ): string {
+			public static function label_callback_authority( int $order_id, int $label_id, ?int &$current_label_id = null ): string {
 				if ( 0 === \ShipFixture::$serialization_depth || 7 !== $order_id || 3 !== $label_id ) {
 					throw new \RuntimeException( '物流單身分判定不在同一張訂單的序列化鎖內。' );
 				}
+				$current_label_id = 'current' === \ShipFixture::$callback_authority ? $label_id : \ShipFixture::$active_label_id;
 				++\ShipFixture::$authority_calls;
 				return \ShipFixture::$callback_authority;
 			}

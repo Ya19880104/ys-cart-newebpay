@@ -220,6 +220,8 @@ namespace {
 
 	function register_rest_route( string $namespace, string $route, array $definition ): bool { J09::$routes[ $namespace . $route ] = $definition; return true; }
 	function sanitize_key( string $value ): string { return (string) preg_replace( '/[^a-z0-9_\-]/', '', strtolower( $value ) ); }
+	// YS CART 3.0.6 的入站守衛用 __() 組錯誤訊息。
+	function __( string $text, string $domain = 'default' ): string { return $text; }
 	function sanitize_text_field( string $value ): string { return trim( strip_tags( $value ) ); }
 	function home_url( string $path = '' ): string { return 'https://fixture.invalid' . $path; }
 	function rest_url( string $path = '' ): string { return 'https://fixture.invalid/wp-json/' . $path; }

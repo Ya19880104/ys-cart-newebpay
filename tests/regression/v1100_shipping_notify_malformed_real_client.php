@@ -90,6 +90,8 @@ namespace {
 	$GLOBALS['wpdb'] = new MalformedNoDatabase();
 	$effects = 0;
 	function sanitize_key( string $value ): string { return (string) preg_replace( '/[^a-z0-9_-]/', '', strtolower( $value ) ); }
+	// YS CART 3.0.6 的入站守衛用 __() 組錯誤訊息。
+	function __( string $text, string $domain = 'default' ): string { return $text; }
 	function wp_remote_post( mixed ...$args ): never { throw new LogicException( 'HTTP forbidden.' ); }
 	function wp_remote_request( mixed ...$args ): never { throw new LogicException( 'HTTP forbidden.' ); }
 	function do_action( mixed ...$args ): void { ++$GLOBALS['effects']; }
