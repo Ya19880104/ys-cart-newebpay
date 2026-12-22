@@ -13,7 +13,8 @@ Current version: **1.1.2**. Bundled YS Plugin Hub Client: **2.0.7**.
 
 - NewebPay MPG form-post checkout using AES-256-CBC (`EncryptType=0`).
 - Credit card, installment, ATM virtual account, CVS code, barcode, LINE Pay, and Apple Pay gateway variants.
-- NotifyURL and ReturnURL handlers using YS CART payment lifecycle service.
+- NotifyURL, ReturnURL, and CustomerURL handlers using YS CART payment lifecycle service.
+- ATM, CVS code, and barcode orders keep the issued account or code, bank, and deadline, shown by YS CART on the thank-you page, the member order page, and the payment mail. Barcode orders also get scannable Code 39 barcodes on both pages.
 - PayUni-style YS CART admin settings with API, payment, logistics, installment, callback, and log tabs.
 - NewebPay query API wrapper.
 - Credit-card close/refund, cancel-authorization, and e-wallet refund wrappers. Credit-card refunds query the trade's `CloseStatus` first: an uncaptured full refund is sent as a cancel-authorization, and a refund is sent only when `CloseStatus` is 3.
@@ -85,6 +86,7 @@ Set these in NewebPay if the merchant portal requires explicit URLs:
 
 - NotifyURL: `/wp-json/ys-ecommerce/v1/newebpay/notify`
 - ReturnURL: `/wp-json/ys-ecommerce/v1/newebpay/return`
+- CustomerURL (ATM, CVS code, barcode): same address as ReturnURL. Whether the content is an issued payment code or a payment is decided only by the verified content.
 - Store callback: `/wp-json/ys-ecommerce/v1/newebpay/store-callback`
 - Shipping notify: `/wp-json/ys-ecommerce/v1/newebpay/shipping-notify`
 

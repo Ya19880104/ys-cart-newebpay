@@ -14,6 +14,9 @@ defined( 'ABSPATH' ) || exit;
 if ( ! class_exists( YSNewebpayPaymentAttempt::class, false ) ) {
 	require_once __DIR__ . '/YSNewebpayPaymentAttempt.php';
 }
+if ( ! class_exists( YSNewebpayPayCode::class, false ) ) {
+	require_once __DIR__ . '/YSNewebpayPayCode.php';
+}
 if ( ! class_exists( YSNewebpayStoreNotice::class, false ) ) {
 	require_once __DIR__ . '/YSNewebpayStoreNotice.php';
 }
@@ -42,6 +45,10 @@ if ( ! class_exists( YSNewebpaySupersededCredit::class, false ) ) {
  */
 final class YSNewebpayWebhookHandler {
 	private const OFFLINE_PAYMENT_TYPES = [ 'VACC', 'CVS', 'BARCODE' ];
+	/** 取號類的付款方式：顧客先拿到帳號、代碼或條碼，之後才繳費。 */
+	private const OFFLINE_GATEWAYS      = [ 'ys_ec_newebpay_atm', 'ys_ec_newebpay_cvs', 'ys_ec_newebpay_barcode' ];
+	/** 藍新「已存在相同的商店訂單編號」（手冊 NDNF-1.1.9 第 5 章錯誤代碼表，p.78）。 */
+	private const STATUS_DUPLICATE_ORDER_NO = 'MPG03008';
 	private const META_TRADE_NO         = '_ys_newebpay_trade_no';
 	private const META_LAST_STATUS      = '_ys_newebpay_last_status';
 	private const META_LAST_ACTION      = '_ys_newebpay_last_action';
@@ -78,14 +85,14 @@ final class YSNewebpayWebhookHandler {
 		$payment_type      = strtoupper( YSNewebpayClient::extract_result_value( $payload, 'PaymentType' ) );
 		$pay_time          = YSNewebpayClient::extract_result_value( $payload, 'PayTime' );
 		$trade_status      = YSNewebpayClient::extract_result_value( $payload, 'TradeStatus' );
-		$mapped            = self::map_status( $status, $payment_type, $pay_time, $trade_status );
+		$mapped            = self::map_status( $payload );
 		$legacy_action_key = implode( '|', [
 			$status,
 			YSNewebpayClient::extract_result_value( $payload, 'TradeStatus', $status ),
 			$trade_no,
 			$pay_time,
 		] );
-		$offline_success = 'SUCCESS' === $status && in_array( $payment_type, self::OFFLINE_PAYMENT_TYPES, true );
+		$offline_success = 'failed' !== $mapped && in_array( $payment_type, self::OFFLINE_PAYMENT_TYPES, true );
 		// 同筆離線交易的取號和收款各自去重；兩入口的收款字樣或付款時間可不同。
 		$action_key = $offline_success
 			? self::offline_action_key( $mapped, $trade_no, $legacy_action_key )
@@ -101,6 +108,23 @@ final class YSNewebpayWebhookHandler {
 		$ownership = YSNewebpayPaymentAttempt::classify( $order_id, $order, $existing_detail, $merchant_order_no );
 		if ( YSNewebpayPaymentAttempt::CURRENT !== $ownership ) {
 			return self::handle_not_current( $ownership, $order_id, $payload, $mapped, $merchant_order_no, $trade_no, $source );
+		}
+
+		if ( 'failed' === $mapped && self::code_still_payable( $order, $existing_detail, $status ) ) {
+			YSLogger::info( 'newebpay', '這次付款已經取號，之後的失敗回傳不改訂單；繳費帳號或代碼仍可使用', [
+				'order_id'          => $order_id,
+				'merchant_order_no' => $merchant_order_no,
+				'status'            => $status,
+				'order_status'      => (string) ( $order->status ?? '' ),
+				'source'            => $source,
+			] );
+			return [
+				'success' => true,
+				'ack'     => true,
+				'action'  => 'issued_code_kept',
+				'mapped'  => $mapped,
+				'message' => 'A payment code was already issued for this attempt.',
+			];
 		}
 
 		// 已處理標記只在 Core 證實之後才寫（見下方 Core 成功後的補寫）。已付款另要「同筆已完成」，
@@ -483,12 +507,7 @@ final class YSNewebpayWebhookHandler {
 	 */
 	public static function handle_unmatched( array $payload, int $order_id_hint, string $source ): array {
 		$status = strtoupper( (string) ( $payload['Status'] ?? '' ) );
-		$mapped = self::map_status(
-			$status,
-			strtoupper( YSNewebpayClient::extract_result_value( $payload, 'PaymentType' ) ),
-			YSNewebpayClient::extract_result_value( $payload, 'PayTime' ),
-			YSNewebpayClient::extract_result_value( $payload, 'TradeStatus' )
-		);
+		$mapped = self::map_status( $payload );
 		$context = [
 			'merchant_order_no' => YSNewebpayClient::extract_result_value( $payload, 'MerchantOrderNo' ),
 			'trade_no'          => YSNewebpayClient::extract_result_value( $payload, 'TradeNo' ),
@@ -820,24 +839,50 @@ final class YSNewebpayWebhookHandler {
 		return false;
 	}
 
-	private static function map_status( string $status, string $payment_type, string $pay_time, string $trade_status ): string {
+	/**
+	 * 只看驗章解密後的內容，不看從哪個網址送來。取號完成的回傳沒有付款時間（手冊 NDNF-1.1.9 4.2.3，p.50–51），
+	 * 所以取號類付款方式沒有收款證據時一律是「等候付款」，不會當成已付款。
+	 *
+	 * 手冊寫取號成功的 Status 是 SUCCESS；藍新自己的 WooCommerce 外掛 1.0.12 另外寫明也可能是 CUSTOM，
+	 * 有繳費帳號或代碼就是取號成功，所以 CUSTOM 帶著代碼時照取號處理，沒有代碼照舊是失敗。
+	 */
+	private static function map_status( array $payload ): string {
+		$status       = strtoupper( (string) ( $payload['Status'] ?? '' ) );
+		$payment_type = strtoupper( YSNewebpayClient::extract_result_value( $payload, 'PaymentType' ) );
+		$trade_status = YSNewebpayClient::extract_result_value( $payload, 'TradeStatus' );
+		$is_offline   = in_array( $payment_type, self::OFFLINE_PAYMENT_TYPES, true );
+		$is_paid      = '' !== YSNewebpayClient::extract_result_value( $payload, 'PayTime' )
+			|| in_array( $trade_status, [ '1', 'SUCCESS', 'PAID' ], true );
+
 		if ( 'SUCCESS' !== $status ) {
-			return 'failed';
+			return 'CUSTOM' === $status && $is_offline && ! $is_paid && '' !== YSNewebpayPayCode::pay_no( $payload )
+				? 'pending_offline'
+				: 'failed';
 		}
 
-		$is_offline = in_array( $payment_type, self::OFFLINE_PAYMENT_TYPES, true );
-		$is_paid    = '' !== $pay_time || in_array( (string) $trade_status, [ '1', 'SUCCESS', 'PAID' ], true );
+		return $is_offline && ! $is_paid ? 'pending_offline' : 'paid';
+	}
 
-		if ( $is_offline && ! $is_paid ) {
-			return 'pending_offline';
+	/**
+	 * 這次付款的帳號或代碼還能繳，之後才到的失敗回傳不能把訂單改成付款失敗：
+	 *   - 訂單已在等候付款，付款明細也有這次的帳號或代碼。顧客取號後按上一頁重送付款表單，藍新會用同一個商店訂單編號回失敗。
+	 *   - 藍新回「已存在相同的商店訂單編號」：這個編號已經有交易，是重送被拒，不是付款失敗。本站還沒收到取號結果時也一樣，
+	 *     之後由付款對帳向藍新查回來。
+	 *
+	 * @param array<string,mixed> $detail
+	 */
+	private static function code_still_payable( object $order, array $detail, string $status ): bool {
+		if ( ! in_array( (string) ( $order->gateway_id ?? '' ), self::OFFLINE_GATEWAYS, true ) ) {
+			return false;
 		}
+		$order_status = (string) ( $order->status ?? '' );
 
-		return 'paid';
+		return ( 'offline_payment' === $order_status && '' !== (string) ( $detail['pay_no'] ?? '' ) )
+			|| ( self::STATUS_DUPLICATE_ORDER_NO === $status && in_array( $order_status, [ 'pending', 'offline_payment' ], true ) );
 	}
 
 	private static function build_detail_dto( array $payload, string $gateway_id ): YSPaymentDetailDTO {
 		$payment_type = strtoupper( YSNewebpayClient::extract_result_value( $payload, 'PaymentType' ) );
-		$pay_no       = self::extract_pay_no( $payload );
 		$trade_no     = YSNewebpayClient::extract_result_value( $payload, 'TradeNo' );
 		$installment  = (int) YSNewebpayClient::extract_result_value( $payload, 'Inst', '0' );
 
@@ -850,9 +895,9 @@ final class YSNewebpayWebhookHandler {
 			'card_4no'           => YSNewebpayClient::extract_result_value( $payload, 'Card4No' ),
 			'card_6no'           => YSNewebpayClient::extract_result_value( $payload, 'Card6No' ),
 			'auth_code'          => YSNewebpayClient::extract_result_value( $payload, 'Auth' ),
-			'pay_no'             => $pay_no,
-			'bank_type'          => YSNewebpayClient::extract_result_value( $payload, 'BankCode' ),
-			'expire_date'        => trim( YSNewebpayClient::extract_result_value( $payload, 'ExpireDate' ) . ' ' . YSNewebpayClient::extract_result_value( $payload, 'ExpireTime' ) ),
+			'pay_no'             => YSNewebpayPayCode::pay_no( $payload ),
+			'bank_type'          => YSNewebpayPayCode::bank_code( $payload ),
+			'expire_date'        => YSNewebpayPayCode::expire_at( $payload ),
 			'installment_period' => $installment,
 			'response_code'      => YSNewebpayClient::extract_result_value( $payload, 'RespondCode', (string) ( $payload['Status'] ?? '' ) ),
 			'response_message'   => (string) ( $payload['Message'] ?? '' ),
@@ -907,30 +952,6 @@ final class YSNewebpayWebhookHandler {
 			'APPLEPAY'        => 'apple_pay',
 			default           => '',
 		};
-	}
-
-	private static function extract_pay_no( array $payload ): string {
-		foreach ( [ 'CodeNo', 'PaymentNo', 'PayerAccount5Code', 'Barcode_1', 'Barcode_2', 'Barcode_3' ] as $key ) {
-			$value = YSNewebpayClient::extract_result_value( $payload, $key );
-			if ( '' !== $value ) {
-				if ( 'Barcode_1' === $key ) {
-					return implode(
-						'|',
-						array_filter(
-							[
-								YSNewebpayClient::extract_result_value( $payload, 'Barcode_1' ),
-								YSNewebpayClient::extract_result_value( $payload, 'Barcode_2' ),
-								YSNewebpayClient::extract_result_value( $payload, 'Barcode_3' ),
-							],
-							static fn( string $item ): bool => '' !== $item
-						)
-					);
-				}
-				return $value;
-			}
-		}
-
-		return '';
 	}
 
 	/**

@@ -201,6 +201,7 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 				'NotifyURL'       => rest_url( 'ys-ecommerce/v1/newebpay/notify' ),
 				'ClientBackURL'   => $this->thankyou_url( $order ),
 			],
+			$this->issues_pay_code() ? [ 'CustomerURL' => rest_url( 'ys-ecommerce/v1/newebpay/return' ) ] : [],
 			$this->get_mpg_options()
 		);
 
@@ -241,6 +242,14 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 			'form_data'    => $form_data,
 			'message'      => '',
 		];
+	}
+
+	/**
+	 * 先取號、之後才繳費的付款方式。藍新只把取號結果（帳號、代碼、條碼、期限）送到 CustomerURL，沒帶就停在藍新的頁面，
+	 * 本站收不到（手冊 NDNF-1.1.9 p.15 流程 7、p.30）。用和 ReturnURL 同一個入口：是取號還是已付款只看驗章解密後的內容。
+	 */
+	private function issues_pay_code(): bool {
+		return in_array( $this->method_key, [ 'atm', 'cvs', 'barcode' ], true );
 	}
 
 	/** @return array{number:string,fallback:bool} */

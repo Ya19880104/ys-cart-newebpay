@@ -15,6 +15,7 @@ use YangSheep\YSCartNewebpay\Api\YSNewebpayInboundPolicy;
 use YangSheep\YSCartNewebpay\Api\YSNewebpayShippingNotifyController;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayApplePayGateway;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayAtmGateway;
+use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayBarcodeDisplay;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayBarcodeGateway;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayCreditGateway;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayCvsGateway;
@@ -68,6 +69,8 @@ final class Plugin {
 		add_action( 'ys_ec_register_payment_reconcilers', [ $this, 'register_payment_reconcilers' ] );
 		add_action( 'rest_api_init', [ $this, 'register_public_routes' ] );
 		add_action( 'wp_enqueue_scripts', [ $this, 'enqueue_store_selector_bridge' ] );
+		// 感謝頁與會員訂單明細的超商條碼：在 YS CART 顯示的三段文字下補上掃得到的條碼。
+		add_filter( 'do_shortcode_tag', [ $this, 'append_payment_barcodes' ], 10, 2 );
 		add_filter( 'ys_ec_shipping_requester', [ $this, 'register_shipping_requester' ], 10, 2 );
 		add_filter( 'ys_ec_shipping_carrier_adapter', [ $this, 'register_carrier_adapter' ], 10, 2 );
 		add_filter( 'ys_ec_shipping_provider_labels', [ $this, 'register_shipping_provider_label' ] );
@@ -257,6 +260,11 @@ final class Plugin {
 		}
 
 		return $scope;
+	}
+
+	/** WordPress 的 do_shortcode_tag：每一個短代碼都會經過，不是 YS CART 顯示繳費資訊的短代碼就原樣交回。 */
+	public function append_payment_barcodes( $output, $tag ) {
+		return YSNewebpayBarcodeDisplay::append_to_shortcode( $output, $tag );
 	}
 
 	public function enqueue_store_selector_bridge(): void {

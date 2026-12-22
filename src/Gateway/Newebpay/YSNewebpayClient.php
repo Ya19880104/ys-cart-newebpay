@@ -124,6 +124,10 @@ final class YSNewebpayClient {
 		return false !== $encrypted ? bin2hex( $encrypted ) : '';
 	}
 
+	/**
+	 * 解密藍新回傳的 TradeInfo。寫法照手冊 NDNF-1.1.9 4.1.4（p.24–25）：不讓 openssl 去補位，自己依最後一個位元組去掉。
+	 * 藍新以 32 位元組為一塊補位，補的長度是 1～32；openssl 內建的去補位只認 AES 的 16，補 17 以上時會解不開。
+	 */
 	public function decrypt_trade_info( string $trade_info ): ?string {
 		$binary = @hex2bin( trim( $trade_info ) );
 		if ( false === $binary ) {
@@ -134,11 +138,20 @@ final class YSNewebpayClient {
 			$binary,
 			'AES-256-CBC',
 			trim( $this->hash_key ),
-			OPENSSL_RAW_DATA,
+			OPENSSL_RAW_DATA | OPENSSL_ZERO_PADDING,
 			trim( $this->hash_iv )
 		);
+		if ( false === $decrypted || '' === $decrypted ) {
+			return null;
+		}
 
-		return false !== $decrypted ? $decrypted : null;
+		$padding = ord( substr( $decrypted, -1 ) );
+		if ( $padding < 1 || $padding > 32 || $padding > strlen( $decrypted )
+			|| substr( $decrypted, -$padding ) !== str_repeat( chr( $padding ), $padding ) ) {
+			return null;
+		}
+
+		return substr( $decrypted, 0, -$padding );
 	}
 
 	public function generate_trade_sha( string $trade_info ): string {

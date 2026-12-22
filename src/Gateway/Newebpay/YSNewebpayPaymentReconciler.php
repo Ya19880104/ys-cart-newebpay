@@ -13,6 +13,10 @@ if ( ! class_exists( YSNewebpayPaymentAttempt::class, false ) ) {
 	require_once __DIR__ . '/YSNewebpayPaymentAttempt.php';
 }
 
+if ( ! class_exists( YSNewebpayPayCode::class, false ) ) {
+	require_once __DIR__ . '/YSNewebpayPayCode.php';
+}
+
 final class YSNewebpayPaymentReconciler implements YSPaymentReconcilerInterface {
 	private YSNewebpayClient $client;
 
@@ -99,9 +103,9 @@ final class YSNewebpayPaymentReconciler implements YSPaymentReconcilerInterface 
 			'card_4no'           => YSNewebpayClient::extract_result_value( $payload, 'Card4No' ),
 			'card_6no'           => YSNewebpayClient::extract_result_value( $payload, 'Card6No' ),
 			'auth_code'          => YSNewebpayClient::extract_result_value( $payload, 'Auth' ),
-			'pay_no'             => $this->extract_pay_no( $payload ),
-			'bank_type'          => YSNewebpayClient::extract_result_value( $payload, 'BankCode' ),
-			'expire_date'        => trim( YSNewebpayClient::extract_result_value( $payload, 'ExpireDate' ) . ' ' . YSNewebpayClient::extract_result_value( $payload, 'ExpireTime' ) ),
+			'pay_no'             => YSNewebpayPayCode::pay_no( $payload ),
+			'bank_type'          => YSNewebpayPayCode::bank_code( $payload ),
+			'expire_date'        => YSNewebpayPayCode::expire_at( $payload ),
 			'installment_period' => $installment,
 			'response_code'      => YSNewebpayClient::extract_result_value( $payload, 'RespondCode', (string) ( $payload['Status'] ?? '' ) ),
 			'response_message'   => (string) ( $payload['Message'] ?? '' ),
@@ -127,36 +131,6 @@ final class YSNewebpayPaymentReconciler implements YSPaymentReconcilerInterface 
 			'APPLEPAY'        => 'apple_pay',
 			default           => '',
 		};
-	}
-
-	/**
-	 * @param array<string,mixed> $payload
-	 */
-	private function extract_pay_no( array $payload ): string {
-		foreach ( [ 'CodeNo', 'PaymentNo', 'PayerAccount5Code', 'Barcode_1', 'Barcode_2', 'Barcode_3' ] as $key ) {
-			$value = YSNewebpayClient::extract_result_value( $payload, $key );
-			if ( '' === $value ) {
-				continue;
-			}
-
-			if ( 'Barcode_1' === $key ) {
-				return implode(
-					'|',
-					array_filter(
-						[
-							YSNewebpayClient::extract_result_value( $payload, 'Barcode_1' ),
-							YSNewebpayClient::extract_result_value( $payload, 'Barcode_2' ),
-							YSNewebpayClient::extract_result_value( $payload, 'Barcode_3' ),
-						],
-						static fn ( string $item ): bool => '' !== $item
-					)
-				);
-			}
-
-			return $value;
-		}
-
-		return '';
 	}
 
 	/**
