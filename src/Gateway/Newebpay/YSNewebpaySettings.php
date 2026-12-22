@@ -447,7 +447,7 @@ final class YSNewebpaySettings {
 		}
 		// 看 YS CART 有沒有先前付款的入帳入口（YSNewebpaySupersededCredit 用的那一支），不比版本字串。
 		if ( ! method_exists( YSPaymentLifecycleService::class, 'credit_superseded_payment' ) ) {
-			self::render_core_note( __( '先前送出的付款要自動入帳，請把 YS CART 更新到 3.0.6 以上。', 'ys-cart-newebpay' ) );
+			self::render_core_note( __( '先前送出的付款要自動入帳，需要 YS CART 3.0.6 以上。', 'ys-cart-newebpay' ) );
 		}
 
 		$template = dirname( __DIR__, 3 ) . '/templates/admin/gateways/newebpay-settings.php';

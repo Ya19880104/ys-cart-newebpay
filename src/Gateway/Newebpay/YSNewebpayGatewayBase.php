@@ -16,6 +16,10 @@ if ( ! class_exists( YSNewebpayPaymentAttempt::class, false ) ) {
 	require_once __DIR__ . '/YSNewebpayPaymentAttempt.php';
 }
 
+if ( ! class_exists( YSNewebpayReturnLink::class, false ) ) {
+	require_once __DIR__ . '/YSNewebpayReturnLink.php';
+}
+
 abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 	protected const REFUND_HISTORY_KEY = '_ys_newebpay_refunds';
 
@@ -191,17 +195,18 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 			];
 		}
 		$merchant_order_no = $issued['number'];
+		$return_url        = YSNewebpayReturnLink::return_url( $order );
 		$trade_data        = array_merge(
 			[
 				'MerchantOrderNo' => $merchant_order_no,
 				'Amt'             => (string) $amount,
 				'ItemDesc'        => $this->build_item_desc( $order ),
 				'Email'           => $this->extract_email( $order ),
-				'ReturnURL'       => rest_url( 'ys-ecommerce/v1/newebpay/return' ),
+				'ReturnURL'       => $return_url,
 				'NotifyURL'       => rest_url( 'ys-ecommerce/v1/newebpay/notify' ),
-				'ClientBackURL'   => $this->thankyou_url( $order ),
+				'ClientBackURL'   => YSNewebpayReturnLink::thankyou_url( $order ),
 			],
-			$this->issues_pay_code() ? [ 'CustomerURL' => rest_url( 'ys-ecommerce/v1/newebpay/return' ) ] : [],
+			$this->issues_pay_code() ? [ 'CustomerURL' => $return_url ] : [],
 			$this->get_mpg_options()
 		);
 
@@ -748,21 +753,6 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 		}
 
 		return (string) get_option( 'admin_email', '' );
-	}
-
-	private function thankyou_url( object $order ): string {
-		$order_id = (int) ( $order->id ?? 0 );
-		$key      = method_exists( YSOrder::class, 'generate_order_key' )
-			? YSOrder::generate_order_key( $order_id, (string) ( $order->order_number ?? '' ) )
-			: '';
-
-		return add_query_arg(
-			[
-				'order' => $order_id,
-				'key'   => $key,
-			],
-			home_url( '/thankyou/' )
-		);
 	}
 
 	/**

@@ -67,7 +67,7 @@ YS CART 各 tag 以 `git grep` 核對（「有」＝該 tag 的原始碼裡有�
 
 下列 YS CART 介面有就用、沒有就走退路，都不影響最低版本 3.0.2：
 
-- `YSPaymentLifecycleService::credit_superseded_payment()`：YS CART 3.0.6 起才有。有時，先前送出的藍新付款付款成功會自動入帳（訂單還在等付款的記成已付款，已關單而沒收過款的恢復成已付款）；沒有時，照 1.1.1 記錄並寄信請店家核對，設定頁顯示一行灰字提醒更新 YS CART。
+- `YSPaymentLifecycleService::credit_superseded_payment()`：YS CART 3.0.6 起才有。有時，先前送出的藍新付款付款成功會自動入帳（訂單還在等付款的記成已付款，已關單而沒收過款的恢復成已付款）；沒有時，照 1.1.1 記錄並寄信請店家核對，設定頁顯示一行灰字，說明自動入帳需要 YS CART 3.0.6 以上。
 - `YSInboundPermission::check_failed_verification()`：v3.0.2 有（`src/Security/YSInboundPermission.php` :96）。沒有時，付款導回、物流貨態通知與選店回呼維持驗章前計數；付款通知由外掛自己檢查，只計驗章失敗。
 - `YSShippingPipelineService::recover_pending_hook()`：v3.0.2 有（`src/Services/Shipping/YSShippingPipelineService.php` :591）。沒有時，物流 hook 發布回 false 就不寫處理標記，回 500 讓藍新重送。
 - `YSProviderLifecycleState::set_provider_methods_enabled()`、`YSInboundPermission::record_verification_outcome()`、`YSOrder::find_checked()`：v3.0.2 沒有。有就用；沒有時，第一個改用 `update_methods_state()` 寫入後讀回確認，第二個照上面的驗章計數規則，第三個改用外掛自己的查單判讀。
@@ -90,7 +90,11 @@ Set these in NewebPay if the merchant portal requires explicit URLs:
 - Store callback: `/wp-json/ys-ecommerce/v1/newebpay/store-callback`
 - Shipping notify: `/wp-json/ys-ecommerce/v1/newebpay/shipping-notify`
 
-The plugin also sends these URLs in each MPG request.
+The plugin also sends these URLs in each MPG request. ReturnURL and CustomerURL then
+carry the order ID and its key (`order`, `key`), so a customer whose result cannot be
+read still lands on their own order. The pair only decides which page to show; it never
+records a payment or changes an order. It is left out when the address would pass
+NewebPay's 200-character limit.
 Store callback and shipping notify routes are provider-facing callback routes
 and should not be called by browser UI.
 
@@ -131,3 +135,6 @@ The ZIP is written to `artifacts/ys-cart-newebpay-{version}.zip`.
 - NotifyURL verifies `TradeSha` before decrypting `TradeInfo`.
 - Optional `CheckCode` is verified when NewebPay includes it.
 - Raw callback payload is stored only when debug mode is enabled.
+- Requests to NewebPay identify themselves as `YS-CART-NewebPay/{version}`; the site address is not sent.
+- Log lines about failed requests keep the first 200 characters of the answer, with card and account digits,
+  mail addresses, phone numbers, names, and the keys masked first.

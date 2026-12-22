@@ -10,12 +10,16 @@ use YangSheep\Ecommerce\Services\Payment\YSPaymentMerchantTradeNo;
 use YangSheep\Ecommerce\Utils\YSLogger;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayClient;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayPaymentAttempt;
+use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayReturnLink;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayWebhookHandler;
 
 defined( 'ABSPATH' ) || exit;
 
 if ( ! class_exists( YSNewebpayPaymentAttempt::class, false ) ) {
 	require_once dirname( __DIR__ ) . '/Gateway/Newebpay/YSNewebpayPaymentAttempt.php';
+}
+if ( ! class_exists( YSNewebpayReturnLink::class, false ) ) {
+	require_once dirname( __DIR__ ) . '/Gateway/Newebpay/YSNewebpayReturnLink.php';
 }
 
 final class YSNewebpayCallbackController {
@@ -151,13 +155,15 @@ final class YSNewebpayCallbackController {
 		}
 
 		$signature_verified = false;
-		$decoded = $client->verify_and_decode_callback( $request->get_params(), $signature_verified );
+		$reason             = '';
+		$params             = $request->get_params();
+		$decoded            = $client->verify_and_decode_callback( $params, $signature_verified, $reason );
 		$rate_error = YSNewebpayInboundPolicy::report( $request, 'newebpay_notify', self::NOTIFY_RATE, $signature_verified, self::notify_legacy_limit( ... ) );
 		if ( null !== $rate_error ) {
 			return $rate_error;
 		}
 		if ( null === $decoded ) {
-			YSLogger::warning( 'newebpay', 'Notify verification failed' );
+			YSLogger::warning( 'newebpay', 'Notify verification failed', self::unreadable_context( $params, $reason ) );
 			return self::json_error( 'Invalid callback.', 400 );
 		}
 
@@ -210,15 +216,22 @@ final class YSNewebpayCallbackController {
 		return YSNewebpayWebhookHandler::handle_unmatched( $decoded, (int) ( $lookup['order_id_hint'] ?? 0 ), 'webhook_newebpay_notify' );
 	}
 
+	/**
+	 * 顧客的瀏覽器回到本站。認得藍新送來的內容時落帳並導去內容指明的那張單；認不出來時，用網址上的訂單編號與訂單 key
+	 * 導回顧客自己的訂單（YSNewebpayReturnLink，只導頁，不入帳、不改狀態）；都沒有才導去購物車。
+	 */
 	public static function handle_return( \WP_REST_Request $request ): \WP_Error {
-		$params = $request->get_params();
-		$order  = null;
+		$params     = $request->get_params();
+		$order      = null;
+		$unreadable = false;
+		$reason     = '';
 
 		$signature_verified = false;
 		$client             = new YSNewebpayClient();
 		$configured         = $client->is_configured();
 		if ( $configured && ! empty( $params['TradeInfo'] ) && ! empty( $params['TradeSha'] ) ) {
-			$decoded = $client->verify_and_decode_callback( $params, $signature_verified );
+			$decoded    = $client->verify_and_decode_callback( $params, $signature_verified, $reason );
+			$unreadable = ! is_array( $decoded );
 			if ( is_array( $decoded ) ) {
 				$merchant_order_no = YSNewebpayClient::extract_result_value( $decoded, 'MerchantOrderNo' );
 				$order             = self::find_order_by_merchant_order_no( $merchant_order_no );
@@ -238,21 +251,17 @@ final class YSNewebpayCallbackController {
 		if ( null !== $rate_error ) {
 			return $rate_error;
 		}
+		if ( $unreadable ) {
+			YSLogger::warning( 'newebpay', 'Return verification failed', self::unreadable_context( $params, $reason ) );
+		}
 
 		if ( $order ) {
 			YSOrder::issue_tks_token( (int) $order->id );
-			$redirect = add_query_arg(
-				[
-					'order' => (int) $order->id,
-					'key'   => YSOrder::generate_order_key( (int) $order->id, (string) ( $order->order_number ?? '' ) ),
-				],
-				home_url( '/thankyou/' )
-			);
 		} else {
-			$redirect = home_url( '/cart/' );
+			$order = YSNewebpayReturnLink::order_from( $params );
 		}
 
-		wp_safe_redirect( $redirect );
+		wp_safe_redirect( $order ? YSNewebpayReturnLink::thankyou_url( $order ) : home_url( '/cart/' ) );
 		exit;
 	}
 
@@ -389,6 +398,21 @@ final class YSNewebpayCallbackController {
 		$detail = json_decode( (string) ( $order->payment_detail ?? '{}' ), true );
 
 		return YSNewebpayPaymentAttempt::classify( (int) ( $order->id ?? 0 ), $order, is_array( $detail ) ? $detail : [], $merchant_order_no );
+	}
+
+	/**
+	 * 驗不過或看不懂的回傳寫進日誌的內容：原因與密文長度。不寫送來的內容與金鑰。
+	 *
+	 * @param array<string,mixed> $params
+	 * @return array{reason:string,trade_info_length:int}
+	 */
+	private static function unreadable_context( array $params, ?string $reason ): array {
+		$trade_info = $params['TradeInfo'] ?? '';
+
+		return [
+			'reason'            => (string) $reason,
+			'trade_info_length' => is_string( $trade_info ) ? strlen( $trade_info ) : 0,
+		];
 	}
 
 	private static function json_error( string $message, int $status ): \WP_REST_Response {

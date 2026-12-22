@@ -28,7 +28,8 @@ defined( 'ABSPATH' ) || exit;
  * 只有這一份真的寫入認領（YSPaymentDetailStore 回 UPDATED）才寄，重送不再寄。
  *   - 舊付款嘗試：鍵＝YSNewebpayPaymentAttempt::late_event_key()。不看遲到付款帳本這一次是不是新記，
  *     所以帳本已寫入、但回報失敗的那一份，藍新重送時仍會寄一封。
- *   - 不認得的號碼：鍵＝`newebpay_unapplied_paid:` 開頭的訂單事件冪等鍵（訂單事件本身分不出新寫或已存在）。
+ *   - 不認得的號碼：鍵＝YSNewebpayPaymentAttempt::unapplied_event_key()（訂單事件本身分不出新寫或已存在）。
+ *   - 同一筆付款換了記錄路徑時（號碼當時認不得、之後認得，或反過來），兩把鍵都看：有其中一把就是已通知，不再寄。
  *   YS CART 的 CAS 在兩份同時寫入相同內容時，輸的一方讀回相同內容會回 NO_OP，而 decision 仍是它自己設的值；
  *   所以只看 UPDATED。不用任何時間鎖。
  * 寄不出（範本停用、寄送失敗、例外）照 YS CART 關單後收款通知的慣例（YSPaymentSettlementPolicy）：已認領就不補寄，只記 warning，不影響回應。
@@ -50,8 +51,11 @@ final class YSNewebpayStoreNotice {
 
 	/**
 	 * 一筆沒有入帳的已付款：在付款明細認領「已通知」。只有這一份真的寫入才回 CLAIMED。
+	 *
+	 * @param list<string>        $same_payment_keys 同一筆付款可能用過的鍵（YSNewebpayPaymentAttempt::notice_keys()）：有任何一把就算已通知
+	 * @param array<string,mixed> $facts             和認領一起留在付款明細的付款事實（例如繳費門市）；沒有時認領的值是 true
 	 */
-	public static function claim( int $order_id, string $claim_key ): string {
+	public static function claim( int $order_id, string $claim_key, array $same_payment_keys = [], array $facts = [] ): string {
 		if ( $order_id <= 0 || '' === $claim_key
 			|| ! class_exists( YSPaymentDetailStore::class ) || ! method_exists( YSPaymentDetailStore::class, 'mutate' ) ) {
 			return self::CLAIM_FAILED;
@@ -60,14 +64,16 @@ final class YSNewebpayStoreNotice {
 		try {
 			$result = YSPaymentDetailStore::mutate(
 				$order_id,
-				static function ( array $detail, int $cas_attempt, &$decision, ?object $row = null ) use ( $claim_key ): ?array {
+				static function ( array $detail, int $cas_attempt, &$decision, ?object $row = null ) use ( $claim_key, $same_payment_keys, $facts ): ?array {
 					unset( $cas_attempt, $row );
 					$claims = is_array( $detail[ self::NOTICE_KEY ] ?? null ) ? $detail[ self::NOTICE_KEY ] : [];
-					if ( array_key_exists( $claim_key, $claims ) ) {
-						$decision = self::ALREADY_NOTIFIED;
-						return $detail;
+					foreach ( array_merge( [ $claim_key ], $same_payment_keys ) as $key ) {
+						if ( array_key_exists( $key, $claims ) ) {
+							$decision = self::ALREADY_NOTIFIED;
+							return $detail;
+						}
 					}
-					$claims[ $claim_key ]        = true;
+					$claims[ $claim_key ]        = [] === $facts ? true : $facts;
 					$detail[ self::NOTICE_KEY ] = $claims;
 					$decision                    = self::CLAIMED;
 					return $detail;

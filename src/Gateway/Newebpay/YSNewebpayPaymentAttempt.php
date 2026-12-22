@@ -59,6 +59,7 @@ final class YSNewebpayPaymentAttempt {
 		'newebpay_payment_type',
 		'newebpay_callback_at',
 		'newebpay_status_message',
+		'newebpay_pay_store',
 		'payment_provider',
 	];
 
@@ -220,7 +221,26 @@ final class YSNewebpayPaymentAttempt {
 	 * 店家信的「已通知」認領也用這把鍵，同一筆不論重送幾次都對到同一個認領。
 	 */
 	public static function late_event_key( string $number, string $entry_key ): string {
-		return 'newebpay_late_paid:' . hash( 'sha256', $number . '|' . $entry_key );
+		return 'newebpay_late_paid:' . self::payment_digest( $number, $entry_key );
+	}
+
+	/** 對得到單、但沒有入帳的一筆付款（YS CART 拒收，或號碼不是這張單的嘗試）的訂單事件冪等鍵，也是「已通知」認領的鍵。 */
+	public static function unapplied_event_key( string $number, string $entry_key ): string {
+		return 'newebpay_unapplied_paid:' . self::payment_digest( $number, $entry_key );
+	}
+
+	/**
+	 * 同一筆付款可能用過的「已通知」鍵。號碼當時認不得、之後成了先前的付款嘗試（或反過來）時，同一筆付款會走不同的記錄路徑；
+	 * 有其中一把就是已經通知過店家，不再入帳、也不再寄信。
+	 *
+	 * @return list<string>
+	 */
+	public static function notice_keys( string $number, string $entry_key ): array {
+		return [ self::late_event_key( $number, $entry_key ), self::unapplied_event_key( $number, $entry_key ) ];
+	}
+
+	private static function payment_digest( string $number, string $entry_key ): string {
+		return hash( 'sha256', $number . '|' . $entry_key );
 	}
 
 	/**

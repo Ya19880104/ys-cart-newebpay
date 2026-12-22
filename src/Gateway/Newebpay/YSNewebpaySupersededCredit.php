@@ -261,7 +261,8 @@ final class YSNewebpaySupersededCredit {
 	}
 
 	/**
-	 * 這筆款先前已記錄，而且已寄信請店家人工處理（付款明細裡有它的「已通知」認領）。
+	 * 這筆款先前已記錄，而且已寄信請店家人工處理（付款明細裡有它的「已通知」認領；不論當時是當成先前的付款，
+	 * 還是當成訂單不認得的號碼）。
 	 * 不看遲到付款帳本：YS CART 自己寄過店家信的（重複付款、已關單而金額不符）只記帳本，重送照舊交給 YS CART；
 	 * 帳本寫了、還沒認領到就中斷的，店家還沒收到信，照常入帳。
 	 *
@@ -269,7 +270,8 @@ final class YSNewebpaySupersededCredit {
 	 */
 	private static function handed_to_store( array $detail, string $number, string $trade_no ): bool {
 		$claims = $detail[ YSNewebpayStoreNotice::NOTICE_KEY ] ?? null;
-		return is_array( $claims ) && array_key_exists( YSNewebpayPaymentAttempt::late_event_key( $number, $trade_no ), $claims );
+		return is_array( $claims )
+			&& [] !== array_intersect_key( $claims, array_flip( YSNewebpayPaymentAttempt::notice_keys( $number, $trade_no ) ) );
 	}
 
 	/** 還在等付款，或已關單（關單前有沒有收過款由 YS CART 分辨，這裡不判）。 */

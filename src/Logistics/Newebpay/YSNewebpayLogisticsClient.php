@@ -4,9 +4,14 @@ namespace YangSheep\YSCartNewebpay\Logistics\Newebpay;
 
 use YangSheep\Ecommerce\Utils\YSCrypto;
 use YangSheep\Ecommerce\Utils\YSLogger;
+use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayHttp;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpaySettings;
 
 defined( 'ABSPATH' ) || exit;
+
+if ( ! class_exists( YSNewebpayHttp::class, false ) ) {
+	require_once dirname( __DIR__, 2 ) . '/Gateway/Newebpay/YSNewebpayHttp.php';
+}
 
 final class YSNewebpayLogisticsClient {
 	private const TEST_BASE_URL = 'https://ccore.newebpay.com/API/Logistic/';
@@ -300,6 +305,7 @@ final class YSNewebpayLogisticsClient {
 			[
 				'timeout'     => 30,
 				'redirection' => 0,
+				'user-agent'  => YSNewebpayHttp::user_agent(),
 				'sslverify'   => true,
 				'headers'     => [ 'Content-Type' => 'application/x-www-form-urlencoded' ],
 				'body'        => http_build_query( $this->build_envelope( $payload ) ),
@@ -322,6 +328,14 @@ final class YSNewebpayLogisticsClient {
 		$this->last_http_status = (int) wp_remote_retrieve_response_code( $response );
 		$raw_body               = (string) wp_remote_retrieve_body( $response );
 		$raw                    = json_decode( $raw_body, true );
+		if ( $this->last_http_status < 200 || $this->last_http_status >= 300 ) {
+			YSLogger::error( 'newebpay_logistics', $api . ' 沒有得到藍新的正常回應（HTTP ' . $this->last_http_status . '）', [
+				'merchant_order_no' => is_scalar( $payload['MerchantOrderNo'] ?? null ) ? (string) $payload['MerchantOrderNo'] : '',
+				'http_status'       => $this->last_http_status,
+				'error_code'        => is_array( $raw ) && is_scalar( $raw['Status'] ?? null ) ? (string) $raw['Status'] : '',
+				'raw_head'          => YSNewebpayHttp::log_head( $raw_body, [ $this->hash_key, $this->hash_iv ] ),
+			] );
+		}
 
 		if ( ! is_array( $raw ) ) {
 			parse_str( $raw_body, $parsed );

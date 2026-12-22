@@ -1,6 +1,6 @@
 <?php
 /**
- * 1.1.2：設定頁的一行灰字「先前送出的付款要自動入帳，請把 YS CART 更新到 3.0.6 以上。」
+ * 1.1.2：設定頁的一行灰字「先前送出的付款要自動入帳，需要 YS CART 3.0.6 以上。」
  *
  * 只在 YS CART 沒有 YSPaymentLifecycleService::credit_superseded_payment() 時出現（看能力，不比版本字串），
  * 有這支就不出現。最低核心版本照舊是 3.0.2：舊核心的站照常收款，不因為這一版被擋。
@@ -29,7 +29,7 @@ $core_credits = str_contains( (string) file_get_contents( $lifecycle ), 'public 
 $fixture      = $root . '/tests/fixtures/unify-a10/legacy.json';
 $config       = json_decode( (string) file_get_contents( $fixture ), true, 512, JSON_THROW_ON_ERROR );
 
-const NOTICE = '先前送出的付款要自動入帳，請把 YS CART 更新到 3.0.6 以上。';
+const NOTICE = '先前送出的付款要自動入帳，需要 YS CART 3.0.6 以上。';
 
 $pass  = 0;
 $fail  = 0;

@@ -7,6 +7,10 @@ use YangSheep\Ecommerce\Utils\YSLogger;
 
 defined( 'ABSPATH' ) || exit;
 
+if ( ! class_exists( YSNewebpayHttp::class, false ) ) {
+	require_once __DIR__ . '/YSNewebpayHttp.php';
+}
+
 final class YSNewebpayClient {
 	private const MPG_TEST_URL           = 'https://ccore.newebpay.com/MPG/mpg_gateway';
 	private const MPG_PROD_URL           = 'https://core.newebpay.com/MPG/mpg_gateway';
@@ -169,28 +173,40 @@ final class YSNewebpayClient {
 	/**
 	 * @param array<string,mixed> $params
 	 * @param bool|null           $signature_verified 回填外層 TradeSha 的驗章結果（true＝簽章正確，之後解密或解析失敗也算已驗章）。
+	 * @param string|null         $reason             驗不過時回填原因，給日誌用；不含金鑰與送來的內容。
 	 * @return array<string,mixed>|null
 	 */
-	public function verify_and_decode_callback( array $params, ?bool &$signature_verified = null ): ?array {
+	public function verify_and_decode_callback( array $params, ?bool &$signature_verified = null, ?string &$reason = null ): ?array {
+		$reason     = '';
 		$trade_info = $params['TradeInfo'] ?? '';
 		$trade_sha  = $params['TradeSha'] ?? '';
-		if ( ! is_string( $trade_info ) || ! is_string( $trade_sha ) ) {
+		$missing    = array_keys( array_filter(
+			[ 'TradeInfo' => $trade_info, 'TradeSha' => $trade_sha ],
+			static fn ( mixed $value ): bool => ! is_string( $value ) || '' === $value
+		) );
+		if ( [] !== $missing ) {
 			$signature_verified = false;
+			$reason             = '少欄位：' . implode( '、', $missing );
 			return null;
 		}
 
 		$signature_verified = $this->verify_trade_sha( $trade_info, $trade_sha );
 		if ( ! $signature_verified ) {
+			$sender = $params['MerchantID'] ?? '';
+			$reason = '雜湊不同（TradeSha）：送來的內容和外掛設定的 HashKey、HashIV 算不起來'
+				. ( is_string( $sender ) && '' !== $sender && $sender !== $this->merchant_id ? '；送來的商店代號和外掛設定的也不同' : '' );
 			return null;
 		}
 
 		$decrypted = $this->decrypt_trade_info( $trade_info );
 		if ( null === $decrypted ) {
+			$reason = '解密失敗（TradeInfo）';
 			return null;
 		}
 
 		$decoded = self::decode_payload( $decrypted );
 		if ( ! is_array( $decoded ) ) {
+			$reason = '解密後的內容看不懂';
 			return null;
 		}
 
@@ -201,6 +217,7 @@ final class YSNewebpayClient {
 			YSLogger::warning( 'newebpay', 'CheckCode verification failed', [
 				'merchant_order_no' => self::extract_result_value( $decoded, 'MerchantOrderNo' ),
 			] );
+			$reason = '檢查碼不同（CheckCode）';
 			return null;
 		}
 
@@ -268,7 +285,7 @@ final class YSNewebpayClient {
 			'Amt'             => (string) $amount,
 		];
 
-		return $this->post_form( $this->get_query_url(), $params, 'query_trade', $timeout );
+		return $this->post_form( $this->get_query_url(), $params, 'query_trade', $merchant_order_no, $timeout );
 	}
 
 	/**
@@ -357,15 +374,19 @@ final class YSNewebpayClient {
 				'MerchantID_' => $this->merchant_id,
 				'PostData_'   => $post_data,
 			],
-			$context
+			$context,
+			(string) ( $data['MerchantOrderNo'] ?? '' )
 		);
 	}
 
 	/**
+	 * 每一種沒有成功的結果都留一筆日誌：連線失敗、HTTP 非 2xx、回應看不懂、藍新回覆失敗。
+	 *
 	 * @param array<string,mixed> $params
+	 * @param string              $merchant_order_no 只給日誌用
 	 * @return array{success:bool,data:array<string,mixed>|null,message:string}
 	 */
-	private function post_form( string $url, array $params, string $context, int $timeout = 30 ): array {
+	private function post_form( string $url, array $params, string $context, string $merchant_order_no, int $timeout = 30 ): array {
 		if ( ! $this->is_configured() ) {
 			return [
 				'success' => false,
@@ -379,15 +400,20 @@ final class YSNewebpayClient {
 			[
 				'timeout'     => $timeout,
 				'redirection' => 0,
+				'user-agent'  => YSNewebpayHttp::user_agent(),
 				'sslverify'   => true,
 				'headers'     => [ 'Content-Type' => 'application/x-www-form-urlencoded' ],
 				'body'        => http_build_query( $params ),
 			]
 		);
+		$secrets = [ $this->hash_key, $this->hash_iv ];
 
 		if ( is_wp_error( $response ) ) {
 			$this->last_http_status = 0;
-			YSLogger::error( 'newebpay', $context . ' HTTP error', [ 'message' => $response->get_error_message() ] );
+			YSLogger::error( 'newebpay', $context . ' HTTP error', [
+				'merchant_order_no' => $merchant_order_no,
+				'message'           => YSNewebpayHttp::redact( $response->get_error_message(), $secrets ),
+			] );
 			// 連線層失敗（timeout 等）＝結果不明——退款 caller 據此凍結而非重送。
 			return [
 				'success'       => false,
@@ -407,8 +433,16 @@ final class YSNewebpayClient {
 		}
 
 		$http_ok = ( $this->last_http_status >= 200 && $this->last_http_status < 300 );
+		$answer  = [
+			'merchant_order_no' => $merchant_order_no,
+			'http_status'       => $this->last_http_status,
+			'error_code'        => is_scalar( $data['Status'] ?? null ) ? (string) $data['Status'] : '',
+		];
 		if ( ! $http_ok ) {
 			// HTTP 非 2xx＝伺服器層不確定（server 可能已收並處理）→ indeterminate。
+			YSLogger::error( 'newebpay', $context . ' 沒有得到藍新的正常回應（HTTP ' . $this->last_http_status . '）', $answer + [
+				'raw_head' => YSNewebpayHttp::log_head( $raw, $secrets ),
+			] );
 			return [
 				'success'       => false,
 				'indeterminate' => true,
@@ -421,9 +455,8 @@ final class YSNewebpayClient {
 		// 無法判定藍新是否已處理 → indeterminate。舊版把「缺 Status」歸成 terminal，
 		// 會解除凍結、允許再次退款＝重複退款風險。
 		if ( ! is_array( $data ) || ! isset( $data['Status'] ) || '' === trim( (string) $data['Status'] ) ) {
-			YSLogger::error( 'newebpay', $context . ' 回應不符 envelope（缺 Status）', [
-				'http_status' => $this->last_http_status,
-				'raw_head'    => substr( $raw, 0, 200 ),
+			YSLogger::error( 'newebpay', $context . ' 回應不符 envelope（缺 Status）', $answer + [
+				'raw_head' => YSNewebpayHttp::log_head( $raw, $secrets ),
 			] );
 			return [
 				'success'       => false,
@@ -437,11 +470,19 @@ final class YSNewebpayClient {
 		if ( 'SUCCESS' !== $status ) {
 			// HTTP 2xx 且 envelope 完整但業務碼非 SUCCESS＝provider 明確拒絕
 			// （terminal，可安全重試）。
+			$message = (string) ( $data['Message'] ?? 'NewebPay API request failed.' );
+			$answer += [ 'message' => YSNewebpayHttp::redact( $message, $secrets ) ];
+			// 查詢是排程的例行動作（顧客沒送出付款也會查無），記一般等級；退款、取消授權被拒記警告。
+			if ( 'query_trade' === $context ) {
+				YSLogger::info( 'newebpay', $context . ' 藍新回覆失敗', $answer );
+			} else {
+				YSLogger::warning( 'newebpay', $context . ' 藍新回覆失敗', $answer );
+			}
 			return [
 				'success'       => false,
 				'indeterminate' => false,
 				'data'          => $data,
-				'message'       => (string) ( $data['Message'] ?? 'NewebPay API request failed.' ),
+				'message'       => $message,
 			];
 		}
 

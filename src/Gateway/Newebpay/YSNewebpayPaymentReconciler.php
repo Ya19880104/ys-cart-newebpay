@@ -2,6 +2,7 @@
 
 namespace YangSheep\YSCartNewebpay\Gateway\Newebpay;
 
+use YangSheep\Ecommerce\Admin\YSOrderAdmin;
 use YangSheep\Ecommerce\DTOs\YSPaymentDetailDTO;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentMerchantTradeNo;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentReconcileResult;
@@ -15,6 +16,10 @@ if ( ! class_exists( YSNewebpayPaymentAttempt::class, false ) ) {
 
 if ( ! class_exists( YSNewebpayPayCode::class, false ) ) {
 	require_once __DIR__ . '/YSNewebpayPayCode.php';
+}
+
+if ( ! class_exists( YSNewebpayHttp::class, false ) ) {
+	require_once __DIR__ . '/YSNewebpayHttp.php';
 }
 
 final class YSNewebpayPaymentReconciler implements YSPaymentReconcilerInterface {
@@ -46,6 +51,7 @@ final class YSNewebpayPaymentReconciler implements YSPaymentReconcilerInterface 
 		$result = $this->client->query_trade( $merchant_order_no, $amount );
 		$data   = is_array( $result['data'] ?? null ) ? $result['data'] : [];
 		if ( empty( $result['success'] ) ) {
+			$this->record_query_failure( (int) ( $order->id ?? 0 ), $merchant_order_no, $result, $data );
 			return YSPaymentReconcileResult::error( (string) ( $result['message'] ?? 'NewebPay query failed.' ), null, $data );
 		}
 		if ( is_callable( [ YSPaymentMerchantTradeNo::class, 'for_issue' ] ) && 'SUCCESS' === strtoupper( (string) ( $data['Status'] ?? '' ) )
@@ -76,6 +82,65 @@ final class YSNewebpayPaymentReconciler implements YSPaymentReconcilerInterface 
 		}
 
 		return YSPaymentReconcileResult::hold( 'NewebPay query returned an unknown trade state.', $payment_detail, $data );
+	}
+
+	/**
+	 * 向藍新查不到結果時，在訂單紀錄寫一筆原因，讓店家知道訂單為什麼還留在原本的狀態。同一個原因只寫一次。
+	 * 只寫紀錄，不改訂單；寫不進去不影響對帳（用戶端已留日誌）。
+	 *
+	 * @param array<string,mixed> $result YSNewebpayClient::query_trade() 的回傳
+	 * @param array<string,mixed> $data
+	 */
+	private function record_query_failure( int $order_id, string $merchant_order_no, array $result, array $data ): void {
+		if ( $order_id <= 0 || ! is_callable( [ YSOrderAdmin::class, 'log_order_event_once' ] ) ) {
+			return;
+		}
+
+		$code   = is_scalar( $data['Status'] ?? null ) ? trim( (string) $data['Status'] ) : '';
+		$status = is_callable( [ $this->client, 'get_last_http_status' ] ) ? (int) $this->client->get_last_http_status() : 200;
+		if ( empty( $result['indeterminate'] ) ) {
+			$said   = preg_replace( '/[\x00-\x1F\x7F]+/', ' ', YSNewebpayHttp::redact( (string) ( $result['message'] ?? '' ), [] ) );
+			$token  = '' !== $code ? $code : 'settings';
+			$reason = '' !== $code
+				? sprintf( '藍新回覆：%1$s（%2$s）', mb_substr( trim( (string) $said ), 0, 80 ), mb_substr( $code, 0, 20 ) )
+				: '藍新金流的設定不完整（商店代號、HashKey、HashIV 有缺）';
+			if ( 'TRA10021' === $code ) {
+				$reason .= '，顧客可能沒有在藍新的頁面完成送出';
+			}
+		} elseif ( 0 === $status ) {
+			$token  = 'connection';
+			$reason = '連線不到藍新';
+		} elseif ( $status < 200 || $status >= 300 ) {
+			$token  = 'http_' . $status;
+			$reason = sprintf( '藍新沒有接受這次查詢（HTTP %d）', $status );
+		} else {
+			$token  = 'unreadable';
+			$reason = '藍新的回應看不懂';
+		}
+
+		try {
+			YSOrderAdmin::log_order_event_once(
+				$order_id,
+				'newebpay_query_failed',
+				'newebpay_query_failed:' . hash( 'sha256', $merchant_order_no . '|' . $token ),
+				[
+					'message'  => sprintf(
+						'系統向藍新查詢付款結果，沒有查到：%1$s。商店訂單編號：%2$s。這次沒有改動訂單，系統會在之後的定期檢查再查；連續幾次都查不到，才會依付款期限關閉訂單。要先確認有沒有收到款，可以到藍新後台用這個編號查詢。',
+						$reason,
+						$merchant_order_no
+					),
+					'actor'    => 'system',
+					'actor_id' => 0,
+					'meta'     => [
+						'merchant_order_no' => $merchant_order_no,
+						'http_status'       => $status,
+						'error_code'        => $code,
+					],
+				]
+			);
+		} catch ( \Throwable $error ) {
+			unset( $error );
+		}
 	}
 
 	/**
