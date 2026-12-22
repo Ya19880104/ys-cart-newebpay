@@ -2,7 +2,7 @@
 
 Standalone NewebPay provider plugin for YS CART.
 
-Current version: **1.1.1**. Bundled YS Plugin Hub Client: **2.0.7**.
+Current version: **1.1.2**. Bundled YS Plugin Hub Client: **2.0.7**.
 
 > **多站共用同一組藍新商店代號時，請為每站設定不同的金流編號前綴。**
 > 搭配 YS CART 3.0.6 起：送給藍新的商店訂單編號是「金流編號前綴＋訂單編號」，例如前綴 `A1`、訂單編號 `EC20261216001` 送出 `A1EC20261216001`；同一張訂單之後再另送付款時依序加 `S1`、`S2`。前綴在 YS CART 設定的「金流編號前綴」，限 4 碼大寫英文字母或數字，可以留空；已送出的付款仍用原編號接收通知、查詢與退款。組出來的編號超過 30 字時，這一筆改用舊格式 `YS{訂單ID}T{秒}`。
@@ -66,6 +66,7 @@ YS CART 各 tag 以 `git grep` 核對（「有」＝該 tag 的原始碼裡有�
 
 下列 YS CART 介面有就用、沒有就走退路，都不影響最低版本 3.0.2：
 
+- `YSPaymentLifecycleService::credit_superseded_payment()`：YS CART 3.0.6 起才有。有時，先前送出的藍新付款付款成功會自動入帳（訂單還在等付款的記成已付款，已關單而沒收過款的恢復成已付款）；沒有時，照 1.1.1 記錄並寄信請店家核對，設定頁顯示一行灰字提醒更新 YS CART。
 - `YSInboundPermission::check_failed_verification()`：v3.0.2 有（`src/Security/YSInboundPermission.php` :96）。沒有時，付款導回、物流貨態通知與選店回呼維持驗章前計數；付款通知由外掛自己檢查，只計驗章失敗。
 - `YSShippingPipelineService::recover_pending_hook()`：v3.0.2 有（`src/Services/Shipping/YSShippingPipelineService.php` :591）。沒有時，物流 hook 發布回 false 就不寫處理標記，回 500 讓藍新重送。
 - `YSProviderLifecycleState::set_provider_methods_enabled()`、`YSInboundPermission::record_verification_outcome()`、`YSOrder::find_checked()`：v3.0.2 沒有。有就用；沒有時，第一個改用 `update_methods_state()` 寫入後讀回確認，第二個照上面的驗章計數規則，第三個改用外掛自己的查單判讀。
