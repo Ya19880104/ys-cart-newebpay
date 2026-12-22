@@ -14,6 +14,9 @@ defined( 'ABSPATH' ) || exit;
 if ( ! class_exists( YSNewebpayPaymentAttempt::class, false ) ) {
 	require_once __DIR__ . '/YSNewebpayPaymentAttempt.php';
 }
+if ( ! class_exists( YSNewebpayStoreNotice::class, false ) ) {
+	require_once __DIR__ . '/YSNewebpayStoreNotice.php';
+}
 
 /**
  * 藍新先前付款嘗試（舊代碼）收到的已付款，交給 YS CART 3.0.6 的 YSPaymentLifecycleService::credit_superseded_payment() 入帳。
@@ -23,7 +26,8 @@ if ( ! class_exists( YSNewebpayPaymentAttempt::class, false ) ) {
  *   - 已關單（YSPaymentSettlementPolicy::CLOSED_UNPAID_STATUSES）：一律交給 YS CART，由它分辨關單前有沒有收過款。
  *     沒收過 → 恢復成已付款、YS CART 寄恢復信；收過 → YS CART 回 duplicate（它已留紀錄並寄店家信），這裡只記帳本與訂單事件。
  * 其他都照原本的做法（呼叫端記遲到付款帳本、訂單事件、寄藍新店家信）：已付款的單（重複付款）、
- * YS CART 沒有這支（3.0.5 以前）、付款嘗試歷史證明不了那一次、那一次的環境（測試／正式）和現在不同。
+ * YS CART 沒有這支（3.0.5 以前）、付款嘗試歷史證明不了那一次、那一次的環境（測試／正式）和現在不同，
+ * 以及先前已記錄、而且已寄信請店家人工處理的那一筆（同一份通知再送到）：店家可能已照信退款或補單，維持原紀錄。
  *
  * 只讀不寫：訂單由 YS CART 在它自己的 CAS 裡改；這裡只組 guard 與入帳規格，並把 YS CART 的結果翻成呼叫端要做的事。
  */
@@ -63,6 +67,9 @@ final class YSNewebpaySupersededCredit {
 				? self::handled( true, 'superseded_credit_replay' )
 				: self::record();
 		}
+		if ( self::handed_to_store( $detail, $number, $trade_no ) ) {
+			return self::record();
+		}
 		if ( ! self::awaits_collection( $status )
 			|| YSNewebpayPaymentAttempt::RETIRED !== YSNewebpayPaymentAttempt::classify( $order_id, $order, $detail, $number ) ) {
 			return self::record();
@@ -87,7 +94,7 @@ final class YSNewebpaySupersededCredit {
 				$order_id,
 				$dto,
 				self::REASON,
-				self::guard( $order_id, $number, $claim['gateway_id'] ),
+				self::guard( $order_id, $number, $trade_no, $claim['gateway_id'] ),
 				self::spec( $claim, $number, $payload )
 			);
 		} catch ( \Throwable $error ) {
@@ -148,7 +155,10 @@ final class YSNewebpaySupersededCredit {
 			return self::handled( true, 'superseded_credit_idempotent' );
 		}
 		if ( 'rejected' === $outcome ) {
-			// 例如訂單已不存在：沒有寫入，重送結果也一樣。
+			// 重讀訂單：還在就照原本的做法記下來，不能只回收到；真的不在了（沒有地方可記，重送結果也一樣）才留警告日誌。
+			if ( null !== self::fresh_order( $order_id ) ) {
+				return self::record();
+			}
 			YSLogger::warning( 'newebpay', '藍新先前付款嘗試收到付款，YS CART 拒絕入帳且沒有寫入；已回覆藍新收到，請到藍新後台核對這筆交易', $context + [
 				'outcome' => $outcome,
 				'message' => is_string( $result['message'] ?? null ) ? $result['message'] : '',
@@ -163,11 +173,12 @@ final class YSNewebpaySupersededCredit {
 
 	/**
 	 * 交給 YS CART 的 guard：在 YS CART 這一次 CAS 讀到的最新明細與訂單列上，號碼仍是這張單的舊嘗試，
-	 * 而且付款嘗試歷史裡那一筆仍證明得了、付款方式還是同一個。沒有訂單列不認。
+	 * 而且付款嘗試歷史裡那一筆仍證明得了、付款方式還是同一個，也還沒有請店家人工處理。沒有訂單列不認。
 	 */
-	private static function guard( int $order_id, string $number, string $gateway_id ): \Closure {
-		return static function ( array $detail, ?object $row = null ) use ( $order_id, $number, $gateway_id ): bool {
+	private static function guard( int $order_id, string $number, string $trade_no, string $gateway_id ): \Closure {
+		return static function ( array $detail, ?object $row = null ) use ( $order_id, $number, $trade_no, $gateway_id ): bool {
 			if ( ! is_object( $row )
+				|| self::handed_to_store( $detail, $number, $trade_no )
 				|| YSNewebpayPaymentAttempt::RETIRED !== YSNewebpayPaymentAttempt::classify( $order_id, $row, $detail, $number ) ) {
 				return false;
 			}
@@ -247,6 +258,18 @@ final class YSNewebpaySupersededCredit {
 			'retire_keys' => YSNewebpayPaymentAttempt::HISTORY_KEYS,
 			'fields'      => $fields,
 		];
+	}
+
+	/**
+	 * 這筆款先前已記錄，而且已寄信請店家人工處理（付款明細裡有它的「已通知」認領）。
+	 * 不看遲到付款帳本：YS CART 自己寄過店家信的（重複付款、已關單而金額不符）只記帳本，重送照舊交給 YS CART；
+	 * 帳本寫了、還沒認領到就中斷的，店家還沒收到信，照常入帳。
+	 *
+	 * @param array<string,mixed> $detail
+	 */
+	private static function handed_to_store( array $detail, string $number, string $trade_no ): bool {
+		$claims = $detail[ YSNewebpayStoreNotice::NOTICE_KEY ] ?? null;
+		return is_array( $claims ) && array_key_exists( YSNewebpayPaymentAttempt::late_event_key( $number, $trade_no ), $claims );
 	}
 
 	/** 還在等付款，或已關單（關單前有沒有收過款由 YS CART 分辨，這裡不判）。 */

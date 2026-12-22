@@ -1,7 +1,7 @@
 <?php
 /**
  * 1.1.2：藍新先前付款嘗試（舊代碼）收到的已付款，交給 YS CART 3.0.6 的 credit_superseded_payment() 入帳
- * （12-04「收到錢要繼續流程、不卡收單」）。
+ * （收到錢要繼續流程、不卡收單）。
  *
  * 跑外掛真碼（回呼處理、付款嘗試歸屬、店家信、入帳分流）加 YS CART 真的付款生命週期（P_REAL_LIFECYCLE）。
  * 夾具是 YS CART 的 tests/regression/_v26999_payment_settlement_fixture.php（記憶體訂單表、付款明細 CAS、店家信替身），
@@ -20,7 +20,12 @@
  *   N  已關單而實收金額或幣別不符：核心留備註並寄店家信，藍新記帳本與訂單事件、不另寄。
  *   R  同一筆重送：入帳後重送不再入帳、不記帳本、不重寄；讀單之後被同一筆款付清（already_paid）也只回收到。
  *   E  核心沒有證實入帳：交給核心時丟例外、同時另一個請求先入帳（lost）、核心回 error，都不 ACK（讓藍新重送），不記帳本；
- *      重送就入帳或回收到。訂單在交給核心前被刪掉（rejected）：回收到、留警告日誌。
+ *      重送就入帳或回收到。訂單在交給核心前被刪掉（rejected）：回收到、留警告日誌；核心讀不到但重讀訂單還在，照現行記下來；
+ *      外掛重讀訂單時訂單已經不在，不 ACK。
+ *   P  正式站的形狀：付款嘗試 id 是空字串，訂單列的號碼只對得上付款明細根層的 mer_trade_no，一樣入帳。
+ *   H  付款嘗試歷史那一筆不是藍新的、或它自己記的付款方式與金流別對不上：照現行；先前那一次的取號通知什麼都不改。
+ *   G  這筆款先前已記錄、而且已寄信請店家人工處理：同一份通知再送到，不入帳、不恢復訂單、不重寄；別筆交易的紀錄不影響這一筆。
+ *   S  超商代碼付款通知帶的門市是顧客繳費的門市，不動訂單的取貨門市。
  *   O  YS CART 沒有 credit_superseded_payment()（3.0.5）：每一格都照現行，不 fatal。用 --core 指到 3.0.5 的目錄跑同一支。
  *
  * 期待值是含「訂單列記著已知付款嘗試的號碼不算已綁另一筆交易」的 YS CART 3.0.6；對沒有這條規則的 3.0.6 跑，C、D、K 那幾格會紅。
@@ -86,6 +91,8 @@ $read = <<<'PHP'
 PHP;
 // 生命週期的三件只在 YS CART 有 credit_superseded_payment() 時必要（3.0.5 的夾具形狀不同，那一版不會走到生命週期）。
 $seam( "\t\t\t\$expected = 'SELECT /* ys_refund_freeze_option_read */", $read . "\n\t\t\t\$expected = 'SELECT /* ys_refund_freeze_option_read */", 'lifecycle projection', $core_credits );
+// 這兩件成對：前一件存下的變數給後一件用，舊核心的夾具只對得上後一件，所以兩件都只在有入帳入口時套。
+if ( $core_credits ) {
 $seam( 'unset( $expected_total );', 'unset( $expected_total ); $p_extra = $extra; $p_pre = $expected_values;', 'transition columns', $core_credits );
 $seam(
 	"self::\$rows[ \$id ]['payment_detail'] = \$next_detail;",
@@ -93,6 +100,7 @@ $seam(
 	'transition write',
 	$core_credits
 );
+}
 $seam(
 	"\t\tpublic static function read( int \$id, ?object \$db = null, ?array \$fence = null ): ?array {",
 	"\t\tpublic static function idle_session_matches( object \$db, array \$fence ): bool { return \$fence === self::capture_idle_session( \$db ); }\n"
@@ -600,6 +608,219 @@ $check( $credits
 		: true === $e5['ack'] && $kept( 737, $n1( 737 ) ),
 	$credits ? 'E5 an order deleted before the core reads it (rejected) is acknowledged with a warning and nothing recorded' : 'O10 the same order on the old core: recorded as today',
 	[ $e5, \YangSheep\Ecommerce\Utils\YSLogger::$entries ] );
+
+// E6 核心那一次讀不到訂單（回 rejected、沒有 credit_result），但重讀訂單還在：這筆款照現行記下來，不能只回收到。
+$reset();
+$seed( 739 );
+$gone739  = null;
+$finds739 = 0;
+O::$on_find = static function ( int $fid ) use ( &$gone739, &$finds739, $credits ): void {
+	if ( 739 !== $fid || ! $credits ) { return; }
+	++$finds739;
+	if ( 3 === $finds739 ) {
+		$gone739 = O::$rows[739];
+		unset( O::$rows[739] );
+	} elseif ( 4 === $finds739 ) {
+		O::$rows[739] = $gone739;
+	}
+};
+$e6 = H::handle( 739, $paid( $n1( 739 ), 'TNW739A' ) );
+O::$on_find = null;
+if ( ! isset( O::$rows[739] ) ) { O::$rows[739] = $gone739; }
+$check( true === $e6['ack'] && 'late_settlement_recorded' === $e6['action'] && $kept( 739, $n1( 739 ) ) && 'pending' === O::$rows[739]['status'] && 0 === $warned( 'YS CART 拒絕入帳' ),
+	'E6 when the core cannot read the order (rejected) but a fresh read finds it, the payment is recorded as today with one mail', [ $e6, $finds739, $facts( 739 ) ] );
+
+// E7 外掛重讀訂單時訂單已經不在：什麼都沒記下，不能回收到。
+if ( $credits ) {
+	$reset();
+	$seed( 740 );
+	$finds740   = 0;
+	O::$on_find = static function ( int $fid ) use ( &$finds740 ): void {
+		if ( 740 === $fid && 2 === ++$finds740 ) { unset( O::$rows[740] ); }
+	};
+	$e7 = H::handle( 740, $paid( $n1( 740 ), 'TNW740A' ) );
+	O::$on_find = null;
+	$check( 2 <= $finds740 && false === $e7['ack'] && ! isset( O::$rows[740] ) && 0 === count( Mail::$sent ),
+		'E7 an order that is gone when the plugin re-reads it is not acknowledged (nothing could be recorded)', [ $finds740, $e7, Mail::$sent ] );
+}
+
+// ── 正式站的形狀：結帳開新的付款嘗試時嘗試 id 是空字串，訂單列的號碼只對得上付款明細根層的 mer_trade_no ─────────────────
+/** 一次付款嘗試。 */
+$attempt_of = static fn ( string $attempt_id, int $gen, string $nonce, string $gateway, string $provider = 'newebpay' ): array => [
+	'id' => $attempt_id, 'generation' => $gen, 'nonce' => str_repeat( $nonce, 32 ), 'provider' => $provider, 'gateway_id' => $gateway, 'started_at' => p_site( $now - ( 1 === $gen ? 7200 : 3600 ) ),
+];
+/** 付款嘗試歷史的一筆（藍新欄位）。 */
+$entry_of = static fn ( int $id, array $attempt, string $method, array $fields = [] ): array => [
+	'attempt'    => $attempt,
+	'fields'     => $fields + [
+		'mer_trade_no' => $n1( $id ), 'newebpay_merchant_order_no' => $n1( $id ), 'newebpay_operation_key' => Dispatch::operation_key( $id, $attempt ),
+		'newebpay_method' => $method, 'newebpay_test_mode' => '1', 'newebpay_form_created_at' => p_site( $now - 7200 ), 'payment_provider' => 'newebpay',
+	],
+	'retired_at' => p_site( $now - 3600 ),
+];
+/** 進行中那一次與歷史那一次的嘗試 id 都是空字串。 */
+$seed_production = static function ( int $id, array $row = [] ) use ( $seed, $attempt_of, $entry_of ): void {
+	$seed( $id, $row, [ 'detail' => [
+		'ys_payment_attempt'         => $attempt_of( '', 2, 'b', NW_ATM ),
+		'ys_payment_attempt_history' => [ $entry_of( $id, $attempt_of( '', 1, 'a', NW_CREDIT ), 'credit' ) ],
+	] ] );
+};
+$last_archived = static function ( int $id ): array {
+	$history = (array) ( p_detail_of( $id )['ys_payment_attempt_history'] ?? [] );
+	$last    = end( $history );
+	return is_array( $last ) ? $last : [];
+};
+
+$reset();
+$seed_production( 751 );
+$p1 = H::handle( 751, $paid( $n1( 751 ), 'TNW751A' ) );
+$check( true === $p1['ack'] && ( $credits
+		? 'superseded_credit' === $p1['action'] && 'processing' === O::$rows[751]['status'] && 'TNW751A' === O::$rows[751]['gateway_trade_no'] && NW_CREDIT === O::$rows[751]['gateway_id']
+			&& 3 === $generation( 751 ) && $n1( 751 ) === ( $detail_of( 751 )['ys_payment_attempt']['id'] ?? null )
+			&& '' === ( $last_archived( 751 )['attempt']['id'] ?? null ) && $n2( 751 ) === ( $last_archived( 751 )['fields']['mer_trade_no'] ?? null )
+			&& 0 === $ledger( 751, $n1( 751 ) ) && 0 === $nw_mail( 751 ) && 1 === $hook_count( 751 ) && 1 === $credit_notes( 751, 'TNW751A' )
+		: $kept( 751, $n1( 751 ) ) && 'pending' === O::$rows[751]['status'] ),
+	$credits
+		? 'P1 production shape (empty attempt ids, the row number only matches the root mer_trade_no): the old code payment is credited and the in-flight number moves to history'
+		: 'O12 production shape on the old core: recorded as today',
+	[ $p1, $facts( 751 ), $last_archived( 751 ) ] );
+$p1_transitions = $transitions( 751 );
+$p2 = H::handle( 751, $paid( $n1( 751 ), 'TNW751A' ) );
+$check( true === $p2['ack'] && ( $credits
+		? $p1_transitions === $transitions( 751 ) && 1 === $credit_notes( 751, 'TNW751A' ) && 0 === $ledger( 751, $n1( 751 ) ) && 0 === $nw_mail( 751 ) && 1 === $hook_count( 751 )
+		: $kept( 751, $n1( 751 ) ) ),
+	'P2 production shape: the same callback resent changes, records and mails nothing more', [ $p2, $facts( 751 ) ] );
+$reset();
+$seed_production( 752, [ 'status' => 'timeout' ] );
+$p3 = H::handle( 752, $paid( $n1( 752 ), 'TNW752A' ) );
+$check( true === $p3['ack'] && ( $credits
+		? 'superseded_credit' === $p3['action'] && 'processing' === O::$rows[752]['status'] && 'TNW752A' === O::$rows[752]['gateway_trade_no'] && 1 === $core_mail( 752 ) && 0 === $nw_mail( 752 ) && 0 === $ledger( 752, $n1( 752 ) )
+		: $kept( 752, $n1( 752 ) ) && 'timeout' === O::$rows[752]['status'] ),
+	'P3 production shape, closed and never paid: ' . ( $credits ? 'restored to paid with one core mail' : 'recorded as today on the old core' ), [ $p3, $facts( 752 ) ] );
+
+// ── H：付款嘗試歷史那一筆證明不了是藍新的那一次：不交核心，照現行 ─────────────────────────────────────────────
+foreach ( [
+	753 => [ 'H1 an archived attempt of another provider proves nothing', $entry_of( 753, $attempt_of( $n1( 753 ), 1, 'a', NW_CREDIT, 'ecpay' ), 'credit' ) ],
+	754 => [ 'H2 an archived attempt whose gateway is not a newebpay method proves nothing', $entry_of( 754, $attempt_of( $n1( 754 ), 1, 'a', 'ys_ec_ecpay_atm' ), 'credit' ) ],
+	755 => [ 'H3 an archived entry whose own payment_method disagrees with its attempt proves nothing', $entry_of( 755, $attempt_of( '', 1, 'a', NW_CREDIT ), 'credit', [ 'payment_method' => NW_ATM ] ) ],
+	756 => [ 'H4 an archived entry whose own payment_provider is not newebpay proves nothing', $entry_of( 756, $attempt_of( '', 1, 'a', NW_CREDIT ), 'credit', [ 'payment_provider' => 'ecpay' ] ) ],
+] as $hid => [ $hlabel, $hentry ] ) {
+	$reset();
+	$seed( $hid, [], [ 'detail' => [ 'ys_payment_attempt_history' => [ $hentry ] ] ] );
+	$hr = H::handle( $hid, $paid( $n1( $hid ), 'TNW' . $hid . 'A' ) );
+	$check( true === $hr['ack'] && $kept( $hid, $n1( $hid ) ) && 'pending' === O::$rows[ $hid ]['status'] && 0 === $credit_notes( $hid, 'TNW' . $hid . 'A' ),
+		$hlabel . ': recorded as today, not credited', [ $hr, $facts( $hid ) ] );
+}
+
+// H5 先前那一次的 ATM 取號通知（還沒付款）：不交核心，什麼都不改、不記、不寄。
+$reset();
+$seed( 757, [], [ 'detail' => [ 'ys_payment_attempt_history' => [ $entry_of( 757, $attempt_of( '', 1, 'a', NW_ATM ), 'atm' ) ] ] ] );
+$h5_before = O::$rows[757];
+$h5 = H::handle( 757, [ 'Status' => 'SUCCESS', 'Message' => '取號成功', 'Result' => [
+	'MerchantID' => 'MS100000001', 'Amt' => 1000, 'TradeNo' => 'TNW757A', 'MerchantOrderNo' => $n1( 757 ), 'PaymentType' => 'VACC',
+	'RespondType' => 'JSON', 'BankCode' => '809', 'CodeNo' => '99887766554433', 'ExpireDate' => '2026-12-25', 'ExpireTime' => '23:59:59',
+] ] );
+$check( true === $h5['ack'] && 'retired_attempt_ignored' === $h5['action'] && $h5_before === O::$rows[757]
+	&& 0 === count( Mail::$sent ) && 0 === count( Admin::$events ) && 0 === $hook_count( 757 ) && 0 === $transitions( 757 ),
+	'H5 an unpaid ATM code notice for an earlier attempt changes, records and mails nothing', [ $h5, $facts( 757 ) ] );
+
+// ── G：這筆款先前已記錄、而且已寄信請店家人工處理：同一份通知再送到，維持原紀錄 ─────────────────────────────────────
+$claims_of = static fn ( int $id ): array => array_keys( (array) ( p_detail_of( $id )['_ys_newebpay_unapplied_notices'] ?? [] ) );
+/**
+ * 先前（1.1.1，或 YS CART 還不能入帳時）這筆款已記錄並寄過店家信、訂單沒動的樣子。
+ * 帳本、訂單事件、「已通知」認領與信由外掛的記錄路徑真的寫出來（訂單列先當成已付款，這條路不交核心），再把訂單列換回還沒付款。
+ *
+ * @return array{ledger:int,mail:int,claims:list<string>} 當時寫下的東西
+ */
+$handed_to_store = static function ( int $id, string $trade, string $status ) use ( $reset, $seed_production, $paid, $n1, $n2, $now, $ledger, $nw_mail, $claims_of ): array {
+	$reset();
+	$seed_production( $id, [ 'status' => 'processing', 'gateway_trade_no' => 'TOTHER' . $id, 'paid_at' => p_site( $now - 60 ) ] );
+	H::handle( $id, $paid( $n1( $id ), $trade ) );
+	$written = [ 'ledger' => $ledger( $id, $n1( $id ) ), 'mail' => $nw_mail( $id ), 'claims' => $claims_of( $id ) ];
+	O::$rows[ $id ]['status']           = $status;
+	O::$rows[ $id ]['paid_at']          = null;
+	O::$rows[ $id ]['gateway_trade_no'] = $n2( $id );
+	Mail::$sent    = [];
+	Admin::$events = [];
+	return $written;
+};
+/** 認領的鍵：1.1.0、1.1.1 寫下的就是這個形狀，升級後要認得。 */
+$claim_key = static fn ( int $id, string $trade ): string => 'newebpay_late_paid:' . hash( 'sha256', $n1( $id ) . '|' . $trade );
+/** 維持原紀錄：訂單沒動、帳本與認領還是各一筆、沒有新的信、訂單事件或狀態變更。 */
+$untouched = static fn ( int $id, string $status ): bool => $status === O::$rows[ $id ]['status'] && null === O::$rows[ $id ]['paid_at'] && $n2( $id ) === O::$rows[ $id ]['gateway_trade_no']
+	&& 2 === $generation( $id ) && ! isset( p_detail_of( $id )['_ys_retired_collection'] ) && 1 === $ledger( $id, $n1( $id ) ) && 1 === count( $claims_of( $id ) )
+	&& 0 === count( Mail::$sent ) && 0 === count( Admin::$events ) && 0 === $hook_count( $id ) && 0 === $transitions( $id );
+foreach ( [ 761 => 'pending', 762 => 'offline_payment', 763 => 'timeout', 764 => 'cancelled' ] as $gid => $gstatus ) {
+	$written = $handed_to_store( $gid, 'TNW' . $gid . 'A', $gstatus );
+	$gr      = H::handle( $gid, $paid( $n1( $gid ), 'TNW' . $gid . 'A' ) );
+	$check( [ 'ledger' => 1, 'mail' => 1, 'claims' => [ $claim_key( $gid, 'TNW' . $gid . 'A' ) ] ] === $written
+		&& true === $gr['ack'] && 'late_settlement_already_recorded' === $gr['action'] && $untouched( $gid, $gstatus ),
+		'G ' . $gstatus . ': a payment already recorded and handed to the store by mail keeps its record when the same notice arrives again (no credit, no restore, no second mail)', [ $written, $gr, $facts( $gid ) ] );
+}
+
+// G5 外掛讀單時還沒有記過；核心讀單之前，另一個請求把這筆記下並通知了店家：核心鎖住的那一列上重判，不入帳。
+$handed_to_store( 765, 'TNW765A', 'pending' );
+$recorded765 = O::$rows[765]['payment_detail'];
+$reset();
+$seed_production( 765 );
+$injected = false;
+$at_core_read( 765, static function () use ( $recorded765, &$injected ): void {
+	O::$rows[765]['payment_detail'] = $recorded765;
+	$injected                      = true;
+} );
+$g5 = H::handle( 765, $paid( $n1( 765 ), 'TNW765A' ) );
+O::$on_find = null;
+$check( true === $g5['ack'] && ( $credits
+		? $injected && 'late_settlement_already_recorded' === $g5['action'] && 'pending' === O::$rows[765]['status'] && 2 === $generation( 765 ) && 1 === $ledger( 765, $n1( 765 ) )
+			&& 1 === count( $claims_of( 765 ) ) && 0 === count( Mail::$sent ) && 0 === $transitions( 765 ) && 0 === $hook_count( 765 ) && ! isset( $detail_of( 765 )['_ys_retired_collection'] )
+		: $kept( 765, $n1( 765 ) ) ),
+	$credits
+		? 'G5 a payment recorded and handed to the store between the plugin read and the core write is not credited; acknowledged, nothing recorded or mailed twice'
+		: 'O13 the same payment on the old core: recorded as today',
+	[ $injected, $g5, $facts( 765 ) ] );
+
+// G6 已通知店家的是另一筆交易：這一筆照常入帳。
+$handed_to_store( 766, 'TNW766OTHER', 'pending' );
+$g6 = H::handle( 766, $paid( $n1( 766 ), 'TNW766A' ) );
+$check( true === $g6['ack'] && ( $credits
+		? 'superseded_credit' === $g6['action'] && 'processing' === O::$rows[766]['status'] && 'TNW766A' === O::$rows[766]['gateway_trade_no'] && 0 === $nw_mail( 766 )
+		: 'late_settlement_recorded' === $g6['action'] && 'pending' === O::$rows[766]['status'] && 1 === $nw_mail( 766 ) ),
+	$credits ? 'G6 a claim for another transaction does not stop this payment from being credited' : 'O14 another transaction on the old core: recorded as today with its own mail', [ $g6, $facts( 766 ) ] );
+
+// G7 已關單、幣別又不符：YS CART 會在比對付款嘗試之前就留備註並寄店家信，所以外掛讀單時就要維持原紀錄，不能再交出去。
+$handed_to_store( 767, 'TNW767A', 'timeout' );
+O::$rows[767]['currency'] = 'USD';
+$g7 = H::handle( 767, $paid( $n1( 767 ), 'TNW767A' ) );
+$check( true === $g7['ack'] && 'late_settlement_already_recorded' === $g7['action'] && $untouched( 767, 'timeout' ),
+	'G7 a closed order in another currency whose payment was already handed to the store: the same notice leaves no new note and no second mail', [ $g7, $facts( 767 ) ] );
+
+// ── S：超商代碼付款通知的 StoreType／StoreID 是顧客繳費的門市，不是取貨門市 ─────────────────────────────────────────
+$paid_cvs = static fn ( string $number, string $trade, int $amount = 1000 ): array => [
+	'Status' => 'SUCCESS', 'Message' => '付款成功',
+	'Result' => [ 'MerchantID' => 'MS100000001', 'Amt' => $amount, 'TradeNo' => $trade, 'MerchantOrderNo' => $number, 'PaymentType' => 'CVS',
+		'RespondType' => 'JSON', 'PayTime' => '2026-12-22 10:06:00', 'CodeNo' => 'LLL22251222001', 'StoreType' => '1', 'StoreID' => 'PAY7777' ],
+];
+$pickup  = [ 'cvs_store_id' => 'PICKUP001', 'cvs_store_name' => '取貨門市', 'cvs_store_addr' => '取貨地址' ];
+$pickups = static fn ( int $id ): array => array_intersect_key( O::$rows[ $id ] ?? [], $pickup );
+// S1 先前那一次是超商代碼。
+$reset();
+$seed( 771, $pickup, [ 'current' => 'ecpay', 'detail' => [ 'ys_payment_attempt_history' => [ $entry_of( 771, $attempt_of( '', 1, 'a', 'ys_ec_newebpay_cvs' ), 'cvs' ) ] ] ] );
+$s1 = H::handle( 771, $paid_cvs( $n1( 771 ), 'TNW771A' ) );
+$check( true === $s1['ack'] && $pickup === $pickups( 771 ) && ! isset( $detail_of( 771 )['shipping'] ) && ! isset( $detail_of( 771 )['newebpay_store'] ) && ( $credits
+		? 'superseded_credit' === $s1['action'] && 'processing' === O::$rows[771]['status'] && 'ys_ec_newebpay_cvs' === O::$rows[771]['gateway_id'] && 'cvs_code' === ( $detail_of( 771 )['payment_type'] ?? null )
+		: $kept( 771, $n1( 771 ) ) ),
+	'S1 an earlier CVS code attempt paid leaves the pickup store alone', [ $s1, $pickups( 771 ), $facts( 771 ) ] );
+// S2 進行中的那一次是超商代碼。
+$reset();
+$s2_attempt  = $attempt_of( '', 2, 'b', 'ys_ec_newebpay_cvs' );
+$s2_dispatch = [ 'state' => 'submitted', 'submitted_at' => $now - 3500 ] + Dispatch::make( 772, $s2_attempt, 'ys_ec_newebpay_cvs' )['record'];
+$seed( 772, $pickup + [ 'gateway_id' => 'ys_ec_newebpay_cvs', 'payment_method' => 'ys_ec_newebpay_cvs' ],
+	[ 'no_history' => true, 'detail' => [ 'ys_payment_attempt' => $s2_attempt, 'ys_payment_dispatch' => $s2_dispatch, 'newebpay_method' => 'cvs', 'newebpay_operation_key' => Dispatch::operation_key( 772, $s2_attempt ) ] ] );
+$s2        = H::handle( 772, $paid_cvs( $n2( 772 ), 'TNW772B' ) );
+$s2_detail = $detail_of( 772 );
+$check( true === $s2['ack'] && 'mark_paid' === $s2['action'] && 'processing' === O::$rows[772]['status'] && $pickup === $pickups( 772 )
+	&& ! isset( $s2_detail['shipping']['store_id'] ) && ! isset( $s2_detail['shipping']['store_type'] ) && ! isset( $s2_detail['newebpay_store']['store_id'] ),
+	'S2 the current CVS code attempt paid leaves the pickup store alone (order columns and shipping data)', [ $s2, $pickups( 772 ), $s2_detail['shipping'] ?? null, $s2_detail['newebpay_store'] ?? null ] );
 
 echo "SUMMARY pass={$pass} fail={$fail}\n";
 exit( $fail > 0 ? 1 : 0 );

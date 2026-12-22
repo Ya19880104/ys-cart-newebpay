@@ -1279,6 +1279,10 @@ namespace {
 	define( 'YS_ECOMMERCE_VERSION', (string) ( $options['core-version'] ?? $version[1] ) );
 	define( 'YS_ECOMMERCE_TABLE_PREFIX', 'ys_ec_' );
 
+	// YS CART 3.0.6 起，付款明細的讀寫另用 YSPaymentDetailJson；3.0.5 以前沒有這個檔。
+	if ( is_file( $core . '/src/Services/Payment/YSPaymentDetailJson.php' ) ) {
+		require_once $core . '/src/Services/Payment/YSPaymentDetailJson.php';
+	}
 	foreach ( [
 		'Services/Payment/YSPaymentAttempt.php',
 		'Services/Payment/YSPaymentDetailResult.php',
@@ -2665,6 +2669,51 @@ namespace {
 			$ok = $ok && ! in_array( false, $flags, true );
 		}
 		$check( 'R10-ADD4 付款後狀態的重送：待出貨、出貨中、已出貨、已完成等付款後狀態的單收到同一嘗試的已付款（先前那份的標記沒寫成），外掛不交覆寫與門市欄給 Core、訂單狀態不變；已記的付款方式、門市資料、門市名稱與物流單號不蓋掉，空白的補上並寫已處理標記與付款號碼', $ok, json_encode( $out, JSON_UNESCAPED_UNICODE ) );
+	} );
+
+	// 藍新 MPG 的回傳有兩組門市：超商代碼繳費的 StoreType、StoreID 是顧客繳費的門市；超商取貨的 StoreCode、StoreName、StoreAddr
+	// 才是取貨門市。繳費門市另外記（newebpay_pay_store），不寫進訂單的取貨門市欄、newebpay_store 與 shipping。
+	$pay_store_label = 'R10-ADD5 超商代碼付款通知帶的門市是繳費門市：不改訂單的取貨門市欄、不進 newebpay_store 與 shipping，另記在 newebpay_pay_store（YS CART 入帳時、只補空白時都一樣）；取貨門市照舊只認 StoreCode 那一組';
+	$cell( $pay_store_label, static function () use ( $check, $pay_store_label, $nwp_to_nwp, $notify, $paid, $ok_200 ): void {
+		$pickup  = [ 'cvs_store_id' => 'PICKUP001', 'cvs_store_name' => '取貨門市', 'cvs_store_addr' => '取貨地址', 'tracking_number' => 'LG-PICKUP' ];
+		$blank   = [ 'cvs_store_id' => '', 'cvs_store_name' => '', 'cvs_store_addr' => '', 'tracking_number' => '' ];
+		$seven   = [ 'StoreType' => '1', 'StoreID' => 'PAY7777', 'CodeNo' => 'LLL22251222001' ];
+		$family  = [ 'StoreType' => '2', 'StoreID' => '全家繳費店', 'CodeNo' => 'FFF22251222001' ];
+		$both    = [ 'StoreCode' => 'ST-N', 'StoreName' => '門市N', 'StoreAddr' => '地址N', 'StoreType' => '全家', 'StoreID' => 'PAY7777' ];
+		$chosen  = [ 'cvs_store_id' => 'ST-N', 'cvs_store_name' => '門市N', 'cvs_store_addr' => '地址N', 'tracking_number' => '' ];
+		$out     = [];
+		foreach ( [
+			// 情境 => [ 訂單狀態, 訂單原本的取貨門市, 通知, 之後的取貨門市, 付款明細的取貨門市代號與類別, 繳費門市 ]
+			'applied_seven'  => [ 'offline_payment', $pickup, $seven, $pickup, [ null, null ], [ 'store_id' => 'PAY7777', 'store_type' => '1' ] ],
+			'applied_family' => [ 'offline_payment', $pickup, $family, $pickup, [ null, null ], [ 'store_id' => '全家繳費店', 'store_type' => '2' ] ],
+			'fill_pickup'    => [ 'processing', $pickup, $seven, $pickup, [ null, null ], [ 'store_id' => 'PAY7777', 'store_type' => '1' ] ],
+			'fill_blank'     => [ 'processing', $blank, $seven, $blank, [ null, null ], [ 'store_id' => 'PAY7777', 'store_type' => '1' ] ],
+			'both_groups'    => [ 'offline_payment', $blank, $both, $chosen, [ 'ST-N', '全家' ], [ 'store_id' => 'PAY7777' ] ],
+			'no_store'       => [ 'offline_payment', $pickup, [], $pickup, [ null, null ], null ],
+		] as $name => [ $status, $before, $extra, $after, [ $store_id, $store_type ], $pay_store ] ) {
+			D5::reset();
+			$nwp_to_nwp( $status, 'ys_ec_newebpay_cvs' );
+			D5::$orders[ D5::ID ] = $before + D5::$orders[ D5::ID ];
+			$detail = D5::detail( D5::ID );
+			unset( $detail['newebpay_store'], $detail['shipping'] );
+			D5::put_detail( D5::ID, $detail );
+			$response = $notify( $paid( D5::NEW, 'CVS', $extra ), 'r10-add5-' . $name );
+			$detail   = D5::detail( D5::ID );
+			$store    = $detail['newebpay_store'] ?? [];
+			$shipping = $detail['shipping'] ?? [];
+			$out[ $name ] = [
+				'response'  => $ok_200( $response ) && 'processing' === D5::$orders[ D5::ID ]['status'],
+				'pickup'    => $after === array_intersect_key( D5::$orders[ D5::ID ], $after ),
+				'detail'    => $store_id === ( $store['store_id'] ?? null ) && $store_type === ( $store['store_type'] ?? null )
+					&& $store_id === ( $shipping['store_id'] ?? null ) && $store_type === ( $shipping['store_type'] ?? null ),
+				'pay_store' => $pay_store === ( $detail['newebpay_pay_store'] ?? null ),
+			];
+		}
+		$ok = 6 === count( $out );
+		foreach ( $out as $flags ) {
+			$ok = $ok && ! in_array( false, $flags, true );
+		}
+		$check( $pay_store_label, $ok, json_encode( $out, JSON_UNESCAPED_UNICODE ) );
 	} );
 
 	$cell( 'R26a Core 回 lost：非 200、不寫已處理標記、不碰重放鍵；藍新用同簽章重送才入帳', static function () use ( $check, $nwp_to_nwp, $notify, $paid, $ok_200, $no_replay_key, $status_is ): void {

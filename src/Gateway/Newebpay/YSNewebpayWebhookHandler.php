@@ -683,7 +683,8 @@ final class YSNewebpayWebhookHandler {
 	/**
 	 * 這份通知要記在付款明細的鍵（順序同 1.1.0 以前的前置寫入）：外掛自己的交易編號與狀態標記、藍新回傳的商店訂單編號、
 	 * 付款方式、回呼時間、訊息，以及門市與出貨資料（extract_store_detail() 一定帶 provider 與 updated_at，
-	 * 所以沒有門市的通知也會記 newebpay_store 與 shipping，同 1.1.0 以前）。Core 接受這份通知才寫（見 handle()）。
+	 * 所以沒有門市的通知也會記 newebpay_store 與 shipping，同 1.1.0 以前）。超商代碼付款時顧客繳費的門市另記在
+	 * newebpay_pay_store，不進取貨門市。Core 接受這份通知才寫（見 handle()）。
 	 *
 	 * @param array<string,string> $store_detail
 	 * @return array<string,mixed>
@@ -703,11 +704,15 @@ final class YSNewebpayWebhookHandler {
 			$fields['newebpay_store'] = $store_detail;
 			$fields['shipping']       = self::store_detail_to_shipping( $store_detail );
 		}
+		$pay_store = self::extract_pay_store( $payload );
+		if ( [] !== $pay_store ) {
+			$fields['newebpay_pay_store'] = $pay_store;
+		}
 		return $fields;
 	}
 
 	/**
-	 * 這份通知要寫的訂單欄：超商門市與物流單號（有值才寫）。欄名是程式內常數。
+	 * 這份通知要寫的訂單欄：超商取貨門市與物流單號（有值才寫）。欄名是程式內常數。
 	 *
 	 * @param array<string,string> $store_detail
 	 * @return array<string,string>
@@ -929,11 +934,13 @@ final class YSNewebpayWebhookHandler {
 	}
 
 	/**
+	 * 這份通知帶的超商取貨資料（藍新「超商物流」那一組欄位）。取貨門市代號只認 StoreCode：StoreID 是超商代碼繳費的門市，
+	 * 見 extract_pay_store()。兩組都有 StoreType，有 StoreCode 時它才是取貨門市的類別。
+	 *
 	 * @return array<string,string>
 	 */
 	private static function extract_store_detail( array $payload ): array {
-		$store_id = YSNewebpayClient::extract_result_value( $payload, 'StoreCode' )
-			?: YSNewebpayClient::extract_result_value( $payload, 'StoreID' );
+		$store_id   = YSNewebpayClient::extract_result_value( $payload, 'StoreCode' );
 		$store_name = YSNewebpayClient::extract_result_value( $payload, 'StoreName' )
 			?: YSNewebpayClient::extract_result_value( $payload, 'CVSStoreName' );
 		$store_addr = YSNewebpayClient::extract_result_value( $payload, 'StoreAddr' )
@@ -943,7 +950,7 @@ final class YSNewebpayWebhookHandler {
 			'provider'        => 'newebpay',
 			'store_id'        => $store_id,
 			'store_name'      => $store_name,
-			'store_type'      => YSNewebpayClient::extract_result_value( $payload, 'StoreType' ),
+			'store_type'      => '' !== $store_id ? YSNewebpayClient::extract_result_value( $payload, 'StoreType' ) : '',
 			'store_address'   => $store_addr,
 			'recipient_name'  => YSNewebpayClient::extract_result_value( $payload, 'CVSCOMName' ),
 			'recipient_phone' => YSNewebpayClient::extract_result_value( $payload, 'CVSCOMPhone' ),
@@ -954,6 +961,27 @@ final class YSNewebpayWebhookHandler {
 		];
 
 		return array_filter( $detail, static fn( string $value ): bool => '' !== $value );
+	}
+
+	/**
+	 * 顧客用超商代碼繳費的門市（藍新「超商代碼繳費」那一組欄位的 StoreID、StoreType，照藍新給的原值；全家的 StoreID 是門市中文名稱）。
+	 * 只記在付款明細，和訂單的取貨門市無關。同一份通知也帶取貨門市（StoreCode）時，StoreType 屬於取貨門市。
+	 *
+	 * @return array<string,string>
+	 */
+	private static function extract_pay_store( array $payload ): array {
+		$store_id = YSNewebpayClient::extract_result_value( $payload, 'StoreID' );
+		if ( '' === $store_id ) {
+			return [];
+		}
+		$pay_store  = [ 'store_id' => $store_id ];
+		$store_type = '' === YSNewebpayClient::extract_result_value( $payload, 'StoreCode' )
+			? YSNewebpayClient::extract_result_value( $payload, 'StoreType' )
+			: '';
+		if ( '' !== $store_type ) {
+			$pay_store['store_type'] = $store_type;
+		}
+		return $pay_store;
 	}
 
 	/**
