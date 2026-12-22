@@ -5,7 +5,7 @@ namespace YangSheep\YSCartNewebpay\Gateway\Newebpay;
 defined( 'ABSPATH' ) || exit;
 
 /**
- * 藍新取號結果裡的繳費資料：ATM 的銀行代碼與帳號、超商代碼、超商條碼三段、繳費期限。
+ * 藍新取號結果裡的繳費資料：ATM 的銀行代碼與帳號、超商代碼、超商條碼三段、繳費期限；以及「繳費了沒有」看哪些欄位。
  *
  * 欄位照藍新《線上交易─幕前支付技術串接手冊》NDNF-1.1.9：
  *   - 取號完成的回傳（4.2.3，p.50–51）：BankCode、CodeNo、Barcode_1～3、ExpireDate（yyyy-mm-dd）、ExpireTime（His，例 235959）。
@@ -57,6 +57,20 @@ final class YSNewebpayPayCode {
 		}
 
 		return $day[1] . '-' . $day[2] . '-' . $day[3] . ( [] !== $clock ? ' ' . implode( ':', $clock ) : '' );
+	}
+
+	/** 交易狀態寫明已付款（單筆交易查詢的 TradeStatus：1 付款成功）。 */
+	public static function is_trade_paid( array $payload ): bool {
+		return in_array( YSNewebpayClient::extract_result_value( $payload, 'TradeStatus' ), [ '1', 'SUCCESS', 'PAID' ], true );
+	}
+
+	/**
+	 * 付款時間（PayTime）讀得出日期才算收款證據。空白、全零（藍新查詢未付款的交易時就是 0000-00-00 00:00:00）
+	 * 與讀不懂的內容都不算。日期寫法放寬（分隔符號、有沒有時間都可以），不會漏掉真的付款。
+	 */
+	public static function is_pay_time( string $value ): bool {
+		return 1 === preg_match( '/^(\d{4})[-\/.]?(\d{2})[-\/.]?(\d{2})/', trim( $value ), $day )
+			&& (int) $day[1] >= 2000 && checkdate( (int) $day[2], (int) $day[3], (int) $day[1] );
 	}
 
 	/**

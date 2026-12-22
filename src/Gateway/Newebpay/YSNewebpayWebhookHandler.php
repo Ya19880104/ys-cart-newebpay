@@ -92,6 +92,15 @@ final class YSNewebpayWebhookHandler {
 			$trade_no,
 			$pay_time,
 		] );
+		if ( 'pending_offline' === $mapped && 1 === preg_match( '/[^0\s:\/.-]/', $pay_time ) ) {
+			// 有寫付款時間但讀不出日期：不當成已付款，留一筆日誌讓店家到藍新後台核對。
+			YSLogger::warning( 'newebpay', '付款時間讀不懂，這份通知照取號處理，沒有入帳', [
+				'order_id'          => $order_id,
+				'merchant_order_no' => $merchant_order_no,
+				'pay_time'          => mb_substr( $pay_time, 0, 40 ),
+				'source'            => $source,
+			] );
+		}
 		$offline_success = 'failed' !== $mapped && in_array( $payment_type, self::OFFLINE_PAYMENT_TYPES, true );
 		// 同筆離線交易的取號和收款各自去重；兩入口的收款字樣或付款時間可不同。
 		$action_key = $offline_success
@@ -826,7 +835,7 @@ final class YSNewebpayWebhookHandler {
 		$legacy = explode( '|', $stored_action, 4 );
 		// 舊版以外層 SUCCESS 補內層狀態。無付款時間的 SUCCESS 可能來自取號。
 		if ( 4 !== count( $legacy ) || 'SUCCESS' !== $legacy[0] || $trade_no !== $legacy[2]
-			|| ( '' === $legacy[3] && ! in_array( $legacy[1], [ '1', 'PAID' ], true ) )
+			|| ( ! YSNewebpayPayCode::is_pay_time( $legacy[3] ) && ! in_array( $legacy[1], [ '1', 'PAID' ], true ) )
 		) {
 			return false;
 		}
@@ -861,7 +870,8 @@ final class YSNewebpayWebhookHandler {
 
 	/**
 	 * 只看驗章解密後的內容，不看從哪個網址送來。取號完成的回傳沒有付款時間（手冊 NDNF-1.1.9 4.2.3，p.50–51），
-	 * 所以取號類付款方式沒有收款證據時一律是「等候付款」，不會當成已付款。
+	 * 所以取號類付款方式沒有收款證據時一律是「等候付款」，不會當成已付款。收款證據是交易狀態寫明已付款，或讀得懂的付款時間；
+	 * 全零、空白、讀不懂的付款時間都不算（和付款對帳共用 YSNewebpayPayCode 的判斷）。
 	 *
 	 * 手冊寫取號成功的 Status 是 SUCCESS；藍新自己的 WooCommerce 外掛 1.0.12 另外寫明也可能是 CUSTOM，
 	 * 有繳費帳號或代碼就是取號成功，所以 CUSTOM 帶著代碼時照取號處理，沒有代碼照舊是失敗。
@@ -869,10 +879,9 @@ final class YSNewebpayWebhookHandler {
 	private static function map_status( array $payload ): string {
 		$status       = strtoupper( (string) ( $payload['Status'] ?? '' ) );
 		$payment_type = strtoupper( YSNewebpayClient::extract_result_value( $payload, 'PaymentType' ) );
-		$trade_status = YSNewebpayClient::extract_result_value( $payload, 'TradeStatus' );
 		$is_offline   = in_array( $payment_type, self::OFFLINE_PAYMENT_TYPES, true );
-		$is_paid      = '' !== YSNewebpayClient::extract_result_value( $payload, 'PayTime' )
-			|| in_array( $trade_status, [ '1', 'SUCCESS', 'PAID' ], true );
+		$is_paid      = YSNewebpayPayCode::is_trade_paid( $payload )
+			|| YSNewebpayPayCode::is_pay_time( YSNewebpayClient::extract_result_value( $payload, 'PayTime' ) );
 
 		if ( 'SUCCESS' !== $status ) {
 			return 'CUSTOM' === $status && $is_offline && ! $is_paid && '' !== YSNewebpayPayCode::pay_no( $payload )

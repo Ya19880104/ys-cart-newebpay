@@ -12,6 +12,7 @@
  *   F  付款表單：取號類付款方式帶 CustomerURL，其他不帶。
  *   T  取號回傳經過真的回傳入口（驗章、解密、找單、落帳、導頁）：訂單變等候付款、記下帳號／代碼／條碼／銀行／期限、
  *      導到這張單的感謝頁，YSOfflinePaymentInfo 讀得到；沒有入帳。
+ *      付款時間全零、空白或讀不懂時不算已付款（T11～T15、K11；單筆查詢在 Q）。
  *   K  重送、遲到、先前付款嘗試、已付款與已取消的單：不重複、不改壞。
  *   Q  瀏覽器沒回來時，付款對帳的查詢結果也補得回繳費資料。
  *   B  超商條碼：掃得到的 Code 39，只加在已經顯示這組代碼的頁面。
@@ -153,6 +154,51 @@ $seed( 817, 'ys_ec_newebpay_atm' );
 $t10 = $return( $post( [ 'Status' => 'MPG03009', 'Message' => '交易失敗', 'Result' => [ 'MerchantID' => NW_MID, 'MerchantOrderNo' => $number( 817 ), 'Amt' => 1000, 'PaymentType' => 'VACC' ] ] ) );
 $check( $thankyou( 817 ) === $t10 && 'failed' === O::$rows[817]['status'] && [] === $info_of( 817 ), 'T10 a refused code request fails the order and brings the customer back to it', [ $t10, $facts( 817 ) ] );
 
+// 付款時間：讀得懂才是收款證據。全零是藍新查詢回應給未付款交易的值；取號內容萬一帶著它，不能當成已付款。
+$offline = [ 'VACC' => [ 'ys_ec_newebpay_atm', $atm, '9103522175887271' ], 'CVS' => [ 'ys_ec_newebpay_cvs', $cvs, 'LLL22251222001' ], 'BARCODE' => [ 'ys_ec_newebpay_barcode', $barcode, '151225C71|1412200000000001|122515000001000' ] ];
+$enter   = [ 'return' => static fn ( array $payload ): bool => str_contains( $return( $post( $payload ) ), '/thankyou/' ), 'notify' => static fn ( array $payload ): bool => 200 === $notify( $post( $payload ) ) ];
+$wrong   = [];
+$noted   = [];
+foreach ( [ '0000-00-00 00:00:00', '0000-00-00', '00000000000000', '', '   ', 'null', 'not-a-time', '2026-13-45 10:00:00', '1970-01-01 08:00:00' ] as $value ) {
+	foreach ( $offline as $type => [ $gateway, $fields, $code ] ) {
+		foreach ( $enter as $entry => $send ) {
+			$reset();
+			$seed( 818, $gateway );
+			$took = $send( $issued( $number( 818 ), $type, '26122218000000818', $fields + [ 'PayTime' => $value ] ) );
+			if ( ! $took || 'offline_payment' !== O::$rows[818]['status'] || ! $unpaid( 818 ) || $code !== ( $info_of( 818 )['pay_no'] ?? null ) ) {
+				$wrong[] = [ $value, $type, $entry, O::$rows[818]['status'] ];
+			}
+			$noted[ $value ][] = count( array_filter( \YangSheep\Ecommerce\Utils\YSLogger::$entries, static fn ( array $line ): bool => 'warning' === $line[0] && str_contains( $line[2], '付款時間' ) ) );
+		}
+	}
+}
+$check( [] === $wrong, 'T11 an issued code whose pay time is all zeros, blank or unreadable waits for payment, on the return address and on the notify address', $wrong );
+$check( [ [ 0 ], [ 0 ], [ 0 ], [ 0 ], [ 0 ], [ 1 ], [ 1 ], [ 1 ], [ 1 ] ] === array_map( static fn ( array $counts ): array => array_values( array_unique( $counts ) ), array_values( $noted ) ),
+	'T12 a pay time that is there but cannot be read leaves one warning in the log; blank and all zeros leave none', $noted );
+$wrong = [];
+foreach ( [ '2026-12-23 09:15:00', '2026-12-2309:15:00', '2026/12/23 09:15:00', '20261223091500', '2026-12-23' ] as $value ) {
+	foreach ( $offline as $type => [ $gateway, $fields, $code ] ) {
+		foreach ( $enter as $entry => $send ) {
+			$reset();
+			$seed( 818, $gateway );
+			$took = $send( $paid_at_bank( $number( 818 ), $type, '26122218000000818', [ 'PayTime' => $value ] ) );
+			if ( ! $took || 'processing' !== O::$rows[818]['status'] || null === O::$rows[818]['paid_at'] ) {
+				$wrong[] = [ $value, $type, $entry, O::$rows[818]['status'] ];
+			}
+		}
+	}
+}
+$check( [] === $wrong, 'T13 a payment whose pay time is a date in any usual form is a payment', $wrong );
+$reset();
+$seed( 818, 'ys_ec_newebpay_cvs' );
+$t14 = H::handle( 818, $issued( $number( 818 ), 'CVS', '26122218000000818', $cvs + [ 'PayTime' => '0000-00-00 00:00:00' ], 'CUSTOM' ) );
+$check( 'offline_payment' === O::$rows[818]['status'] && $unpaid( 818 ) && 'LLL22251222001' === ( $info_of( 818 )['pay_no'] ?? null ), 'T14 CUSTOM with a code and an all-zero pay time is an issued code', [ $t14, $facts( 818 ) ] );
+foreach ( [ 819 => [ 'PayTime' => '2026-12-23 09:15:00' ], 820 => [ 'TradeStatus' => '1' ] ] as $id => $evidence ) {
+	$seed( $id, 'ys_ec_newebpay_cvs' );
+	$t15 = H::handle( $id, $issued( $number( $id ), 'CVS', '26122218000000' . $id, $cvs + $evidence, 'CUSTOM' ) );
+	$check( 'failed' === O::$rows[ $id ]['status'] && null === O::$rows[ $id ]['paid_at'], 'T15 CUSTOM with ' . key( $evidence ) . ' is not an issued code (handled as before)', [ $t15, $facts( $id ) ] );
+}
+
 // ── K：重送、遲到、先前付款嘗試 ────────────────────────────────────────────────────────────────────────────
 $reset();
 $seed( 821, 'ys_ec_newebpay_atm' );
@@ -197,6 +243,19 @@ $check( $k7_row === O::$rows[826] && true === $k7['ack'], 'K7 a duplicate order 
 $seed( 827, 'ys_ec_newebpay_credit' );
 $k8 = H::handle( 827, $again( $number( 827 ), 'MPG03009', '交易失敗' ) );
 $check( 'failed' === O::$rows[827]['status'] && 'mark_failed' === $k8['action'], 'K8 a declined card still fails the order', [ $k8, $facts( 827 ) ] );
+$seed( 828, 'ys_ec_newebpay_credit' );
+$k9 = H::handle( 828, $again( $number( 828 ), 'MPG03008', '已存在相同的商店訂單編號' ) );
+$check( 'failed' === O::$rows[828]['status'] && 'mark_failed' === $k9['action'], 'K9 a duplicate order number answer for a card payment still fails the order (no code can be waiting)', [ $k9, $facts( 828 ) ] );
+$seed( 829, 'ys_ec_newebpay_atm', [ 'status' => 'offline_payment' ] );
+$k10 = H::handle( 829, $again( $number( 829 ), 'MPG03009', '交易失敗' ) );
+$check( 'failed' === O::$rows[829]['status'] && 'mark_failed' === $k10['action'], 'K10 a waiting order that never got a code still fails when newebpay reports a failure', [ $k10, $facts( 829 ) ] );
+// 先前那一次的取號內容帶全零付款時間：不是晚到的付款，不記帳、不寄信。
+$seed( 830, 'ys_ec_newebpay_credit', [], [ 'ys_payment_attempt_history' => [ [ 'attempt' => $old_attempt, 'fields' => [ 'mer_trade_no' => $old_no( 830 ), 'newebpay_merchant_order_no' => $old_no( 830 ), 'newebpay_operation_key' => Dispatch::operation_key( 830, $old_attempt ), 'newebpay_method' => 'atm', 'newebpay_test_mode' => '1', 'payment_provider' => 'newebpay' ], 'retired_at' => p_site( $now - 600 ) ] ] ] );
+$k11_row    = O::$rows[830];
+$k11_events = count( \YangSheep\Ecommerce\Admin\YSOrderAdmin::$events );
+$k11        = $notify( $post( $issued( $old_no( 830 ), 'VACC', '26122218000000830', $atm + [ 'PayTime' => '0000-00-00 00:00:00' ] ) ) );
+$check( 200 === $k11 && $k11_row === O::$rows[830] && 0 === $moves( 830 ) && $unpaid( 830 ) && $k11_events === count( \YangSheep\Ecommerce\Admin\YSOrderAdmin::$events ),
+	'K11 a code notice with an all-zero pay time for an earlier attempt is not a late payment: nothing is recorded and no mail goes out', [ $k11, $facts( 830 ) ] );
 
 // ── Q：付款對帳 ──────────────────────────────────────────────────────────────────────────────────────
 $reset();
@@ -219,6 +278,22 @@ foreach ( [
 		&& ( '' === $pay_no || '2026-12-25 23:59:59' === $shown['expire_date'] ),
 		'Q ' . $type . ( '' === $pay_no ? ' in another format is not shown as a code' : ': the payment data from the trade query (PayInfo, p.57) fills in when the browser never came back' ), [ $result->get_action(), $moved, $shown ] );
 }
+$wrong = [];
+foreach ( [ '0000-00-00 00:00:00', '', 'not-a-time', '2026-12-23 09:15:00' ] as $value ) {
+	foreach ( [ '0' => Reconciled::ACTION_OFFLINE_PENDING, '' => Reconciled::ACTION_HOLD ] as $trade_status => $expected ) {
+		$reset();
+		$seed( 835, 'ys_ec_newebpay_atm' );
+		$answer = $query( $number( 835 ), 'VACC', '26122218000000835', '(031)1234567890' );
+		$answer['Result']['PayTime']     = $value;
+		$answer['Result']['TradeStatus'] = (string) $trade_status;
+		$GLOBALS['nw_http_response']     = [ 'response' => [ 'code' => 200 ], 'body' => json_encode( $answer ) ];
+		$result = ( new Reconciler() )->reconcile( O::find( 835 ) );
+		if ( $expected !== $result->get_action() || 'pending' !== O::$rows[835]['status'] ) {
+			$wrong[] = [ $value, $trade_status, $result->get_action() ];
+		}
+	}
+}
+$check( [] === $wrong, 'Q a query answer is a payment only when its TradeStatus says so; the pay time alone never is', $wrong );
 
 // ── B：超商條碼 ──────────────────────────────────────────────────────────────────────────────────────
 /** 解回 SVG 裡的 Code 39。字碼表是公開的 Code 39 編碼（九條線，寬＝1），與外掛的表分開寫。 */

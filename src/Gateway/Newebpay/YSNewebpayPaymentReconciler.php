@@ -61,10 +61,10 @@ final class YSNewebpayPaymentReconciler implements YSPaymentReconcilerInterface 
 
 		$payment_detail = $this->detail_from_query( $data, (string) ( $order->gateway_id ?? '' ) );
 		$status         = strtoupper( (string) ( $data['Status'] ?? '' ) );
-		// 查詢成功只表示有結果；缺交易狀態時維持待核。
+		// 查詢成功只表示有結果；缺交易狀態時維持待核。付款時間不當收款證據：未付款的交易也會帶（全零）。
 		$trade_status   = YSNewebpayClient::extract_result_value( $data, 'TradeStatus' );
 
-		if ( 'SUCCESS' === $status && in_array( (string) $trade_status, [ '1', 'SUCCESS', 'PAID' ], true ) ) {
+		if ( 'SUCCESS' === $status && YSNewebpayPayCode::is_trade_paid( $data ) ) {
 			return YSPaymentReconcileResult::paid( $payment_detail, 'NewebPay query confirmed payment.', $data );
 		}
 
