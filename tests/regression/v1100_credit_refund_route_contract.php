@@ -17,6 +17,7 @@
  *   B  閘道分流：依查詢回來的 CloseStatus 決定送退款、送取消授權或不送。
  *      CloseStatus 定義照藍新官方 Woo 外掛：0 未請款、1 等待提送請款、2 請款處理中、3 請款完成。
  *   C  冪等帳本：取消授權沿用「已成功直接回覆、結果未明凍結、落盤失敗不送」。
+ *      C3c、C3d（1.1.2）：取消授權回 TRA20001 是已受理、由金融機構批次處理（手冊 NDNF-1.1.9 4.4.2，p.63），不是拒絕。
  *   E  查詢期間別人寫入訂單：查完先清請求內快取再重讀、只加這次的退款紀錄；查詢逾時 10 秒。
  *      訂單替身照核心 YSOrder 的請求內快取（S1 自我檢查），掛勾改資料列等於另一個行程寫入。
  *   D  護欄：CloseStatus 3 送出的退款請求、帳本與回覆，和修改前完全相同。
@@ -739,6 +740,37 @@ namespace {
 		'rejected_terminal' === ( $result['outcome'] ?? '' )
 			&& str_contains( $msg( $result ), '測試用拒絕' )
 			&& ! str_contains( $msg( $result ), '。。' )
+	);
+
+	// C3c：藍新回 TRA20001（需由金融機構批次處理）→ 已受理，當退款成功回報；同一請求重送不再送。
+	$batch = [ 'code' => 200, 'json' => [ 'Status' => 'TRA20001', 'Message' => '此交易取消授權，需由金融機構批次處理', 'Result' => [ 'MerchantOrderNo' => G3_ORDER_NO ] ] ];
+	$reset();
+	G3::$script    = [ 'query' => [ $query_ok() ], 'cancel' => [ $batch ] ];
+	$result        = $refund( 'credit', 1000.0, 'req-c3c' );
+	$entry         = $history()[0] ?? [];
+	$batch_logs    = array_values( array_filter( G3::$logs, static fn ( array $log ): bool => 'TRA20001' === ( $log['context']['error_code'] ?? '' ) ) );
+	G3::$requests  = [];
+	$again         = $refund( 'credit', 1000.0, 'req-c3c' );
+	$check(
+		'C3c',
+		'取消授權回 TRA20001：回成功、訊息寫由銀行批次處理、不說沒有退款；帳本記 done；日誌是一般等級；同一請求重送零請求',
+		true === ( $result['success'] ?? null )
+			&& G3_ORDER_NO === ( $result['transaction_id'] ?? '' )
+			&& str_contains( $msg( $result ), '批次處理' )
+			&& ! str_contains( $msg( $result ), '沒有退款' )
+			&& 'done' === ( $entry['status'] ?? '' ) && true === ( $entry['success'] ?? null ) && 'cancel_auth' === ( $entry['provider_action'] ?? '' )
+			&& [ 'info' ] === array_column( $batch_logs, 'level' )
+			&& [] === G3::$requests && true === ( $again['success'] ?? null )
+	);
+
+	// C3d：這個代碼只定義在取消授權；退款（Close）收到時照舊是明確拒絕。
+	$reset();
+	G3::$script = [ 'query' => [ $query_ok( [ 'CloseStatus' => '3' ] ) ], 'close' => [ $batch ] ];
+	$result     = $refund( 'credit', 1000.0, 'req-c3d' );
+	$check(
+		'C3d',
+		'退款（Close）回 TRA20001：照舊是明確拒絕，帳本記 failed',
+		'rejected_terminal' === ( $result['outcome'] ?? '' ) && 'failed' === ( $history()[0]['status'] ?? '' )
 	);
 
 	// C4：送出前帳本寫不進去 → 不送取消授權。

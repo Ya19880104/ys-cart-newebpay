@@ -12,6 +12,9 @@ if ( ! class_exists( YSNewebpayHttp::class, false ) ) {
 }
 
 final class YSNewebpayClient {
+	/** 取消授權已受理、由金融機構批次處理（手冊 NDNF-1.1.9 4.4.2，p.63）。 */
+	public const CANCEL_IN_BATCH = 'TRA20001';
+
 	private const MPG_TEST_URL           = 'https://ccore.newebpay.com/MPG/mpg_gateway';
 	private const MPG_PROD_URL           = 'https://core.newebpay.com/MPG/mpg_gateway';
 	private const QUERY_TEST_URL         = 'https://ccore.newebpay.com/API/QueryTradeInfo';
@@ -314,6 +317,7 @@ final class YSNewebpayClient {
 	 *
 	 * 只給「還沒請款、整筆退」用；呼叫端只在退款金額等於交易金額時呼叫，所以 Amt 就是授權金額。
 	 * 送法與回應判讀和退款相同（MerchantID_＋PostData_；連線失敗、HTTP 非 2xx、缺 Status＝結果不明）。
+	 * 藍新回 CANCEL_IN_BATCH 時是已受理，也算成功；回傳的 data.Status 分得出來。
 	 *
 	 * @return array{success:bool,data:array<string,mixed>|null,message:string}
 	 */
@@ -330,7 +334,8 @@ final class YSNewebpayClient {
 		return $this->post_encrypted_api(
 			$this->test_mode ? self::CREDIT_CANCEL_TEST_URL : self::CREDIT_CANCEL_PROD_URL,
 			$data,
-			'cancel_credit_card'
+			'cancel_credit_card',
+			[ self::CANCEL_IN_BATCH ]
 		);
 	}
 
@@ -356,9 +361,10 @@ final class YSNewebpayClient {
 
 	/**
 	 * @param array<string,mixed> $data
+	 * @param list<string>        $accepted SUCCESS 以外，也代表藍新已受理的代碼
 	 * @return array{success:bool,data:array<string,mixed>|null,message:string}
 	 */
-	private function post_encrypted_api( string $url, array $data, string $context ): array {
+	private function post_encrypted_api( string $url, array $data, string $context, array $accepted = [] ): array {
 		$post_data = $this->encrypt_trade_info( $data );
 		if ( '' === $post_data ) {
 			return [
@@ -375,7 +381,9 @@ final class YSNewebpayClient {
 				'PostData_'   => $post_data,
 			],
 			$context,
-			(string) ( $data['MerchantOrderNo'] ?? '' )
+			(string) ( $data['MerchantOrderNo'] ?? '' ),
+			30,
+			$accepted
 		);
 	}
 
@@ -384,9 +392,10 @@ final class YSNewebpayClient {
 	 *
 	 * @param array<string,mixed> $params
 	 * @param string              $merchant_order_no 只給日誌用
+	 * @param list<string>        $accepted          SUCCESS 以外，也代表藍新已受理的代碼
 	 * @return array{success:bool,data:array<string,mixed>|null,message:string}
 	 */
-	private function post_form( string $url, array $params, string $context, string $merchant_order_no, int $timeout = 30 ): array {
+	private function post_form( string $url, array $params, string $context, string $merchant_order_no, int $timeout = 30, array $accepted = [] ): array {
 		if ( ! $this->is_configured() ) {
 			return [
 				'success' => false,
@@ -467,7 +476,11 @@ final class YSNewebpayClient {
 		}
 
 		$status = strtoupper( (string) $data['Status'] );
-		if ( 'SUCCESS' !== $status ) {
+		if ( in_array( $status, $accepted, true ) ) {
+			YSLogger::info( 'newebpay', $context . ' 藍新已受理，尚待後續處理', $answer + [
+				'message' => YSNewebpayHttp::redact( (string) ( $data['Message'] ?? '' ), $secrets ),
+			] );
+		} elseif ( 'SUCCESS' !== $status ) {
 			// HTTP 2xx 且 envelope 完整但業務碼非 SUCCESS＝provider 明確拒絕
 			// （terminal，可安全重試）。
 			$message = (string) ( $data['Message'] ?? 'NewebPay API request failed.' );

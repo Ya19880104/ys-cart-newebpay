@@ -629,6 +629,9 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 			$done = $is_cancel_auth
 				? '藍新已受理取消授權（這筆交易還沒請款，整筆退款改送取消授權）。'
 				: '藍新退款請求已送出。';
+			if ( $is_cancel_auth && YSNewebpayClient::CANCEL_IN_BATCH === strtoupper( (string) ( $result['data']['Status'] ?? '' ) ) ) {
+				$done .= '這筆由銀行批次處理，完成時間依銀行作業，請之後到藍新後台確認。';
+			}
 			return [
 				'success'        => true,
 				'transaction_id' => $merchant_order_no,
