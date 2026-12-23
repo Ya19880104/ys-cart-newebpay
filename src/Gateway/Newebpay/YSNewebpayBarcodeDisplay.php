@@ -60,16 +60,17 @@ final class YSNewebpayBarcodeDisplay {
 		$detail   = json_decode( (string) ( $order->payment_detail ?? '' ), true );
 		$pay_no   = is_array( $detail ) && is_string( $detail['pay_no'] ?? null ) ? $detail['pay_no'] : '';
 		$position = '' !== $pay_no ? strpos( $output, '>' . esc_html( $pay_no ) . '<' ) : false;
-		$sheet    = false !== $position ? self::render( explode( '|', $pay_no ) ) : '';
-		if ( '' === $sheet ) {
+		if ( false === $position ) {
 			return $output;
 		}
 
+		// YS CART 3.0.6 起把整組代碼放在不顯示的 <template>，同一頁已有到櫃檯掃條碼的說明；更早的版本把它當繳費代碼直接顯示，說明由這裡補。
+		$explained = str_ends_with( substr( $output, 0, $position ), '<template' );
 		// 接在這組代碼所在的繳費資訊清單後面。
-		$list_end = strpos( $output, '</dl>', (int) $position );
+		$list_end = strpos( $output, '</dl>', $position );
 		$insert   = false !== $list_end ? $list_end + strlen( '</dl>' ) : strlen( $output );
 
-		return substr( $output, 0, $insert ) . $sheet . substr( $output, $insert );
+		return substr( $output, 0, $insert ) . self::render( explode( '|', $pay_no ), ! $explained ) . substr( $output, $insert );
 	}
 
 	/**
@@ -77,7 +78,7 @@ final class YSNewebpayBarcodeDisplay {
 	 *
 	 * @param list<string> $segments
 	 */
-	public static function render( array $segments ): string {
+	public static function render( array $segments, bool $with_instruction ): string {
 		$bars = '';
 		foreach ( $segments as $segment ) {
 			$svg = self::svg( $segment );
@@ -89,7 +90,7 @@ final class YSNewebpayBarcodeDisplay {
 		}
 
 		return '' === $bars ? '' : '<div class="ys-newebpay-barcodes" style="margin:16px 0;padding:12px 16px;background:#fff;color:#000;border:1px solid #e5e7eb;border-radius:8px;">'
-			. '<p style="margin:0;color:#4b5563;">' . esc_html( '超商條碼請在櫃檯繳費：把這一頁列印出來，請店員依序掃描下面三段條碼。' ) . '</p>'
+			. ( $with_instruction ? '<p style="margin:0;color:#4b5563;">超商條碼請在櫃檯繳費：把這一頁列印出來，請店員依序掃描下面三段條碼。</p>' : '' )
 			. $bars . '</div>';
 	}
 

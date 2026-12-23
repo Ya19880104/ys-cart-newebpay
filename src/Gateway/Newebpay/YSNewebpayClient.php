@@ -14,6 +14,10 @@ if ( ! class_exists( YSNewebpayHttp::class, false ) ) {
 final class YSNewebpayClient {
 	/** 取消授權已受理、由金融機構批次處理（手冊 NDNF-1.1.9 4.4.2，p.63）。 */
 	public const CANCEL_IN_BATCH = 'TRA20001';
+	/** 這筆交易正在請款，請款完成後才能退款（手冊 NDNF-1.1.9 第 5 章，p.81）。 */
+	public const CAPTURE_IN_PROGRESS = 'TRA10048';
+	/** 電子錢包退款的 PaymentType（手冊 NDNF-1.1.9 4.6.1，p.74）。 */
+	public const EWALLET_LINE_PAY = 'LINEPAY';
 
 	private const MPG_TEST_URL           = 'https://ccore.newebpay.com/MPG/mpg_gateway';
 	private const MPG_PROD_URL           = 'https://core.newebpay.com/MPG/mpg_gateway';
@@ -23,8 +27,13 @@ final class YSNewebpayClient {
 	private const CREDIT_CLOSE_PROD_URL  = 'https://core.newebpay.com/API/CreditCard/Close';
 	private const CREDIT_CANCEL_TEST_URL = 'https://ccore.newebpay.com/API/CreditCard/Cancel';
 	private const CREDIT_CANCEL_PROD_URL = 'https://core.newebpay.com/API/CreditCard/Cancel';
-	private const EWALLET_REFUND_TEST_URL = 'https://ccore.newebpay.com/API/EWallet/Refund';
-	private const EWALLET_REFUND_PROD_URL = 'https://core.newebpay.com/API/EWallet/Refund';
+	private const EWALLET_REFUND_TEST_URL = 'https://ccore.newebpay.com/API/EWallet/refund';
+	private const EWALLET_REFUND_PROD_URL = 'https://core.newebpay.com/API/EWallet/refund';
+
+	/** 電子錢包退款申請完成（手冊 4.6，p.73）。 */
+	private const EWALLET_REFUNDED = '1000';
+	/** 電子錢包退款還沒有結果：1109 退款交易申請中、9000 網路連線失敗（手冊第 5 章，p.82）。不能當成沒有退款，重送會退兩次。 */
+	private const EWALLET_UNCLEAR  = [ '1109', '9000' ];
 
 	public const MPG_VERSION = '2.3';
 
@@ -119,7 +128,10 @@ final class YSNewebpayClient {
 	 * @param array<string,mixed> $data
 	 */
 	public function encrypt_trade_info( array $data ): string {
-		$payload   = http_build_query( $data );
+		return $this->encrypt( http_build_query( $data ) );
+	}
+
+	private function encrypt( string $payload ): string {
 		$encrypted = openssl_encrypt(
 			$payload,
 			'AES-256-CBC',
@@ -340,22 +352,41 @@ final class YSNewebpayClient {
 	}
 
 	/**
+	 * 電子錢包退款（手冊 NDNF-1.1.9 4.6，p.69–76）。和其他 API 不同：內容用 JSON 加密，外層欄位是 UID_、EncryptData_、HashData_，
+	 * 成功的代碼是 1000（手冊 p.84 也提醒這支要用 JSON）。
+	 *
+	 * @param string $payment_type 錢包種類（EWALLET_LINE_PAY）
 	 * @return array{success:bool,data:array<string,mixed>|null,message:string}
 	 */
-	public function refund_ewallet( string $trade_no, string $merchant_order_no, int $amount ): array {
-		$data = [
-			'RespondType'     => 'JSON',
-			'Version'         => '1.0',
-			'TimeStamp'       => (string) time(),
-			'TradeNo'         => $trade_no,
+	public function refund_ewallet( string $payment_type, string $merchant_order_no, int $amount ): array {
+		$encrypted = $this->encrypt( (string) wp_json_encode( [
 			'MerchantOrderNo' => $merchant_order_no,
-			'Amt'             => (string) $amount,
-		];
+			'Amount'          => (string) $amount,
+			'TimeStamp'       => (string) time(),
+			'PaymentType'     => $payment_type,
+		] ) );
+		if ( '' === $encrypted ) {
+			return [
+				'success' => false,
+				'data'    => null,
+				'message' => 'Unable to encrypt NewebPay request.',
+			];
+		}
 
-		return $this->post_encrypted_api(
+		return $this->post_form(
 			$this->test_mode ? self::EWALLET_REFUND_TEST_URL : self::EWALLET_REFUND_PROD_URL,
-			$data,
-			'refund_ewallet'
+			[
+				'UID_'         => $this->merchant_id,
+				'Version_'     => '1.1',
+				'EncryptData_' => $encrypted,
+				'RespondType_' => 'JSON',
+				'HashData_'    => $this->generate_trade_sha( $encrypted ),
+			],
+			'refund_ewallet',
+			$merchant_order_no,
+			30,
+			[ self::EWALLET_REFUNDED ],
+			self::EWALLET_UNCLEAR
 		);
 	}
 
@@ -393,9 +424,10 @@ final class YSNewebpayClient {
 	 * @param array<string,mixed> $params
 	 * @param string              $merchant_order_no 只給日誌用
 	 * @param list<string>        $accepted          SUCCESS 以外，也代表藍新已受理的代碼
+	 * @param list<string>        $unclear           藍新有回覆，但還不知道有沒有成功的代碼（結果不明）
 	 * @return array{success:bool,data:array<string,mixed>|null,message:string}
 	 */
-	private function post_form( string $url, array $params, string $context, string $merchant_order_no, int $timeout = 30, array $accepted = [] ): array {
+	private function post_form( string $url, array $params, string $context, string $merchant_order_no, int $timeout = 30, array $accepted = [], array $unclear = [] ): array {
 		if ( ! $this->is_configured() ) {
 			return [
 				'success' => false,
@@ -480,6 +512,15 @@ final class YSNewebpayClient {
 			YSLogger::info( 'newebpay', $context . ' 藍新已受理，尚待後續處理', $answer + [
 				'message' => YSNewebpayHttp::redact( (string) ( $data['Message'] ?? '' ), $secrets ),
 			] );
+		} elseif ( in_array( $status, $unclear, true ) ) {
+			$message = (string) ( $data['Message'] ?? '' );
+			YSLogger::error( 'newebpay', $context . ' 藍新還沒有結果', $answer + [ 'message' => YSNewebpayHttp::redact( $message, $secrets ) ] );
+			return [
+				'success'       => false,
+				'indeterminate' => true,
+				'data'          => $data,
+				'message'       => $message,
+			];
 		} elseif ( 'SUCCESS' !== $status ) {
 			// HTTP 2xx 且 envelope 完整但業務碼非 SUCCESS＝provider 明確拒絕
 			// （terminal，可安全重試）。

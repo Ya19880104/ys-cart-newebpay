@@ -62,7 +62,7 @@ $hidden = [ 'action' => 'ys_ec_newebpay_save_settings', 'ys_ec_newebpay_tab' => 
 Form::render( [
 	'action' => admin_url( 'admin-post.php' ),
 	'hidden' => $hidden,
-	'body' => static function () use ( $settings, $hash_key_is_set, $hash_iv_is_set, $nonce_action, $tab, $keys, $field, $toggle, $environment, $notify_url, $return_url, $store_callback_url, $shipping_notify_url, $save_failure ): void {
+	'body' => static function () use ( $settings, $hash_key_is_set, $hash_iv_is_set, $nonce_action, $tab, $keys, $field, $toggle, $environment, $notify_url, $return_url, $store_callback_url, $shipping_notify_url, $save_failure, $store_map_notes ): void {
 		wp_nonce_field( $nonce_action );
 		Card::open( [ 'title' => YSNewebpaySettings::TABS[ $tab ] ] );
 		Layout::stack_open();
@@ -95,6 +95,10 @@ Form::render( [
 				}
 				break;
 			case 'shipping':
+				foreach ( $store_map_notes as $note ) {
+					$note = [ 'tone' => 'danger', 'text' => $note ];
+					method_exists( Notice::class, 'line' ) ? Notice::line( $note ) : Notice::render( $note );
+				}
 				Text::render( [ 'text' => esc_html__( '運費、免運門檻與排序請到 YS CART 物流設定管理。免運門檻以折扣前商品小計計算。', 'ys-cart-newebpay' ) ] );
 				Button::render( [ 'label' => esc_html__( '前往物流設定', 'ys-cart-newebpay' ), 'href' => admin_url( 'admin.php?page=ys-ec-shipping' ) ] );
 				$descriptions = [
@@ -114,7 +118,9 @@ Form::render( [
 				break;
 			case 'callbacks':
 				foreach ( [ 'notify' => [ 'NotifyURL', $notify_url ], 'return' => [ 'ReturnURL', $return_url ], 'store' => [ esc_html__( '選店回呼', 'ys-cart-newebpay' ), $store_callback_url ], 'shipping' => [ esc_html__( '物流通知', 'ys-cart-newebpay' ), $shipping_notify_url ] ] as $id => [ $label, $url ] ) {
-					$field( 'ys-newebpay-callback-' . $id, $label, [ 'type' => 'input', 'unnamed' => true, 'value' => $url, 'attrs' => [ 'readonly' => true ] ] );
+					// 藍新物流手冊 5.8：貨態更新通知的網址要由商店提供給藍新；建單時帶的 NotifyURL 只通知取貨完成。
+					$hint = 'shipping' === $id ? esc_html__( '請把這個網址提供給藍新客服登記，配送中、到店的狀態才會自動更新；沒有登記時，可以在訂單頁按「查詢狀態」。', 'ys-cart-newebpay' ) : '';
+					$field( 'ys-newebpay-callback-' . $id, $label, [ 'type' => 'input', 'unnamed' => true, 'value' => $url, 'attrs' => [ 'readonly' => true ] ], $hint );
 				}
 				break;
 			case 'log':

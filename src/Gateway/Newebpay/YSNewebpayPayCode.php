@@ -2,6 +2,8 @@
 
 namespace YangSheep\YSCartNewebpay\Gateway\Newebpay;
 
+use YangSheep\Ecommerce\Enums\YSPaymentType;
+
 defined( 'ABSPATH' ) || exit;
 
 /**
@@ -14,7 +16,8 @@ defined( 'ABSPATH' ) || exit;
 final class YSNewebpayPayCode {
 	/** ATM 帳號、超商代碼，或三段條碼（用 | 連接）；沒有就回空字串。 */
 	public static function pay_no( array $payload ): string {
-		foreach ( [ 'CodeNo', 'PaymentNo', 'PayerAccount5Code' ] as $key ) {
+		// 付款通知裡的付款人帳號末五碼（PayerAccount5Code）不是繳費帳號，不拿來當代碼，免得付款後蓋掉原本的帳號。
+		foreach ( [ 'CodeNo', 'PaymentNo' ] as $key ) {
 			$value = YSNewebpayClient::extract_result_value( $payload, $key );
 			if ( '' !== $value ) {
 				return $value;
@@ -57,6 +60,14 @@ final class YSNewebpayPayCode {
 		}
 
 		return $day[1] . '-' . $day[2] . '-' . $day[3] . ( [] !== $clock ? ' ' . implode( ':', $clock ) : '' );
+	}
+
+	/**
+	 * 超商條碼交給 YS CART 的付款類型。YS CART 沒有「超商條碼」這一類；收到它不認得的類型時，訂單紀錄寫訂單的付款方式名稱
+	 * （藍新超商條碼）。YS CART 3.0.5 起才會這樣寫，更早的版本會寫成「未知」，所以沿用 cvs_code。
+	 */
+	public static function barcode_payment_type(): string {
+		return is_callable( [ YSPaymentType::class, 'is_known' ] ) ? 'cvs_barcode' : 'cvs_code';
 	}
 
 	/** 交易狀態寫明已付款（單筆交易查詢的 TradeStatus：1 付款成功）。 */

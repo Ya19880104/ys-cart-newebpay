@@ -20,6 +20,10 @@ if ( ! class_exists( YSNewebpayReturnLink::class, false ) ) {
 	require_once __DIR__ . '/YSNewebpayReturnLink.php';
 }
 
+if ( ! class_exists( YSNewebpayLatePaid::class, false ) ) {
+	require_once __DIR__ . '/YSNewebpayLatePaid.php';
+}
+
 abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 	protected const REFUND_HISTORY_KEY = '_ys_newebpay_refunds';
 
@@ -54,16 +58,35 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 		return $this->title;
 	}
 
+	/**
+	 * 在 YS CART「金流設置」那一列打不開的，說明要到哪裡打開（YS CART 3.0.6 起旁邊有 get_setup_url() 的連結）。
+	 * 這一句只有店家看得到：結帳頁不列關掉的方式。
+	 */
 	public function get_description(): string {
-		return $this->description;
+		if ( $this->is_enabled() ) {
+			return $this->description;
+		}
+
+		return YSNewebpaySettings::is_payment_open()
+			? sprintf( '在藍新設定的「%s」分頁關閉了，請到那裡打開。', 'inst' === $this->method_key ? '分期設定' : '金流方式' )
+			: '供應商已關閉，只用來處理先前訂單的退款。';
+	}
+
+	/** YS CART「金流設置」那一列打不開時的「去設定」連結（YS CART 3.0.6 起）。 */
+	public function get_setup_url(): string {
+		return YSNewebpaySettings::method_url( $this->method_key );
 	}
 
 	public function get_icon(): string {
 		return $this->icon;
 	}
 
+	/**
+	 * YS CART「金流設置」那一列能不能開關（YSNewebpaySettings::is_method_switchable()）。
+	 * 結帳與重新付款另外由 YS CART 看結帳清單和這一種方式自己的開關；直接送出由 process_payment() 擋。
+	 */
 	public function is_enabled(): bool {
-		return YSNewebpaySettings::is_method_enabled( $this->method_key );
+		return YSNewebpaySettings::is_method_switchable( $this->method_key );
 	}
 
 	public function is_available( array $order_data ): bool {
@@ -136,6 +159,14 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 			return [
 				'success' => false,
 				'message' => sprintf( '藍新金流需要 YS CART %s 以上版本，請先更新 YS CART。', YSNewebpayPaymentAttempt::REQUIRES_CORE ),
+			];
+		}
+
+		if ( ! YSNewebpaySettings::is_method_enabled( $this->method_key ) ) {
+			YSLogger::warning( 'newebpay', '這個藍新付款方式已關閉，未產生付款表單', [ 'order_id' => $order_id, 'gateway_id' => $this->gateway_id ] );
+			return [
+				'success' => false,
+				'message' => '這個付款方式目前沒有開放，請改用其他付款方式。',
 			];
 		}
 
@@ -308,20 +339,32 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 	 * 把這次送給藍新的商店訂單編號綁到目前的付款嘗試（Core 共用 CAS，保留別人寫的鍵）。
 	 *
 	 * 在 CAS 讀到的最新列上確認：仍在這次派送、訂單仍待付款、付款嘗試是藍新這個付款方式、
-	 * operation key 對得上。同一句寫 gateway_id／payment_method／gateway_trade_no 三欄，
+	 * operation key 對得上。同一句寫 gateway_id、payment_method 兩欄，
 	 * 並清掉上一輪藍新嘗試的四個去重鍵（`_ys_` 開頭走不了 Core 的歸檔 filter）。
+	 * 訂單的交易編號欄（gateway_trade_no）：取號類照舊先寫商店訂單編號；當場付款的留空，等藍新交易編號（1.1.3 起，
+	 * YSNewebpayLatePaid::leaves_trade_column_blank()），欄位已有別的值就不綁。
 	 * 寫不進去就回 false，呼叫端不得給表單。
 	 */
 	private function bind_merchant_order_no( int $order_id, string $merchant_order_no, bool $test_mode, int $amount ): bool {
 		$gateway_id    = $this->get_id();
 		$method_key    = $this->method_key;
 		$operation_key = YSPaymentDispatch::current_operation_key();
+		$leaves_blank  = YSNewebpayLatePaid::leaves_trade_column_blank( $gateway_id, YSPaymentDetailStore::read( $order_id ) ?? [] );
+		$columns       = [
+			'gateway_id'     => $gateway_id,
+			'payment_method' => $gateway_id,
+		];
+		if ( ! $leaves_blank ) {
+			$columns['gateway_trade_no'] = $merchant_order_no;
+		}
 
 		$result = YSPaymentDetailStore::mutate(
 			$order_id,
-			static function ( array $payment_detail, int $cas_attempt, &$decision, ?object $fresh_row = null ) use ( $order_id, $gateway_id, $method_key, $merchant_order_no, $operation_key, $test_mode, $amount ): ?array {
+			static function ( array $payment_detail, int $cas_attempt, &$decision, ?object $fresh_row = null ) use ( $order_id, $gateway_id, $method_key, $merchant_order_no, $operation_key, $test_mode, $amount, $leaves_blank ): ?array {
 				unset( $cas_attempt );
 				if ( YSPaymentDispatch::current_order_id() !== $order_id
+					|| $leaves_blank !== YSNewebpayLatePaid::leaves_trade_column_blank( $gateway_id, $payment_detail )
+					|| ( $leaves_blank && ! in_array( (string) ( $fresh_row->gateway_trade_no ?? '' ), [ '', $merchant_order_no ], true ) )
 					|| ( is_callable( [ YSPaymentMerchantTradeNo::class, 'index_issued_reference' ] )
 						&& ( $amount !== (int) round( YSPriceHelper::round( (float) ( $fresh_row->total ?? 0 ) ) )
 						|| ! YSPaymentMerchantTradeNo::issued( $payment_detail, 'newebpay', $merchant_order_no )
@@ -347,15 +390,11 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 			},
 			YSPaymentDetailStore::DEFAULT_MAX_ATTEMPTS,
 			true,
-			[
-				'gateway_id'       => $gateway_id,
-				'payment_method'   => $gateway_id,
-				'gateway_trade_no' => $merchant_order_no,
-			],
+			$columns,
 			'pending',
 			is_callable( [ YSPaymentMerchantTradeNo::class, 'index_issued_reference' ] )
-				? [ 'gateway_id', 'payment_method', 'total' ]
-				: [ 'gateway_id', 'payment_method' ]
+				? [ 'gateway_id', 'payment_method', 'gateway_trade_no', 'total' ]
+				: [ 'gateway_id', 'payment_method', 'gateway_trade_no' ]
 		);
 
 		if ( $result->is_persisted() ) {
@@ -370,6 +409,11 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 		] );
 
 		return false;
+	}
+
+	/** 走信用卡退款 API（請退款、取消授權）的付款方式。Apple Pay 是信用卡一次付清（手冊 NDNF-1.1.9 p.57 註 1、p.65），不是電子錢包。 */
+	private function refunds_as_credit_card(): bool {
+		return in_array( $this->method_key, [ 'credit', 'inst', 'applepay' ], true );
 	}
 
 	/**
@@ -418,7 +462,6 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 
 		// 退款用目前付款嘗試綁定的號碼；舊嘗試或別家金流殘留的號碼不送。
 		$merchant_order_no = YSNewebpayPaymentAttempt::current_number( $order_id, $order, $payment_detail );
-		$trade_no          = (string) ( $payment_detail['trade_no'] ?? $payment_detail['gateway_trade_no'] ?? $order->gateway_trade_no ?? '' );
 
 		if ( '' === $merchant_order_no ) {
 			return [
@@ -444,11 +487,11 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 			return $replay;
 		}
 
-		// 信用卡（一次付清、分期）先查這筆交易的請款狀態，再決定送什麼：
+		// 信用卡（一次付清、分期、Apple Pay）先查這筆交易的請款狀態，再決定送什麼：
 		// CloseStatus 0 整筆 → 取消授權；0 部分、1、2、查詢失敗或看不懂 → 不送（金流未動、可重試）；
 		// 3（請款完成）→ 照舊送退款。排在冪等檢查之後：同一請求已成功或結果未明時照舊直接回覆或凍結，不再查詢。
 		$credit_route = YSNewebpayCreditRefundRouter::ROUTE_REFUND;
-		if ( in_array( $this->method_key, [ 'credit', 'inst' ], true ) ) {
+		if ( $this->refunds_as_credit_card() ) {
 			// 設定不完整時查詢一定失敗，「稍後再試」沒用，直接說要補設定。
 			if ( ! $this->get_client()->is_configured() ) {
 				return [
@@ -565,9 +608,9 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 		if ( $is_cancel_auth ) {
 			$result = $this->get_client()->cancel_credit_card( $merchant_order_no, $refund_amount );
 		} else {
-			$result = in_array( $this->method_key, [ 'credit', 'inst' ], true )
+			$result = $this->refunds_as_credit_card()
 				? $this->get_client()->refund_credit_card( $merchant_order_no, $refund_amount )
-				: $this->get_client()->refund_ewallet( $trade_no, $merchant_order_no, $refund_amount );
+				: $this->get_client()->refund_ewallet( YSNewebpayClient::EWALLET_LINE_PAY, $merchant_order_no, $refund_amount );
 		}
 
 		// client 的 indeterminate 旗標（timeout／非 2xx）決定失敗落盤的 status——
@@ -665,6 +708,15 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 			// 拒絕結果寫失敗 → entry 停留 submitting（同 id 之後會被凍結）——保守方向，
 			// 寧可要求人工核對，不冒重送風險。
 			YSLogger::error( 'newebpay', 'CRITICAL: 退款拒絕結果落盤失敗（entry 停留 submitting，同請求將凍結）', $critical_context );
+		}
+
+		if ( YSNewebpayClient::CAPTURE_IN_PROGRESS === strtoupper( (string) ( $result['data']['Status'] ?? '' ) ) ) {
+			// 查詢之後、送出之前開始請款：和查詢就看到請款中時同一句，告訴店家等一下再退。藍新原文在日誌。
+			return [
+				'success' => false,
+				'outcome' => 'rejected_terminal',
+				'message' => YSNewebpayCreditRefundRouter::CAPTURE_PENDING_MESSAGE,
+			];
 		}
 
 		if ( $is_cancel_auth ) {

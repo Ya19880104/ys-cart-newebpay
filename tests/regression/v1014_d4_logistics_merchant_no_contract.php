@@ -158,8 +158,9 @@ namespace {
 		public function get_results( D4Query $q ): array {
 			$this->last_error = '';
 			$a = $q->args;
-			if ( 'SELECT * FROM wp_ys_ec_shipping_labels WHERE merchant_trade_no = %s AND provider = %s ORDER BY id DESC LIMIT 2' === $q->sql ) {
-				return self::newest( static fn( array $l ): bool => $l['merchant_trade_no'] === $a[0] && $l['provider'] === $a[1], 2 );
+			// 1.1.3 起讀 20 列：取貨不付款的單取消後重新建立，送的是同一個編號。
+			if ( 1 === preg_match( '/^SELECT \* FROM wp_ys_ec_shipping_labels WHERE merchant_trade_no = %s AND provider = %s ORDER BY id DESC LIMIT (2|20)$/D', $q->sql, $limit ) ) {
+				return self::newest( static fn( array $l ): bool => $l['merchant_trade_no'] === $a[0] && $l['provider'] === $a[1], (int) $limit[1] );
 			}
 			if ( 'SELECT * FROM wp_ys_ec_shipping_labels WHERE order_id = %d AND provider = %s AND ( provider_trade_no = %s ) ORDER BY id DESC LIMIT 2' === $q->sql ) {
 				return self::newest( static fn( array $l ): bool => $l['order_id'] === (int) $a[0] && $l['provider'] === $a[1] && $l['provider_trade_no'] === $a[2], 2 );
@@ -518,7 +519,7 @@ namespace YangSheep\YSCartNewebpay\Logistics\Newebpay {
 
 		public function build_print_label_form( array $payload ): array {
 			\D4::$calls[] = [ 'print', $payload ];
-			return [ 'action_url' => 'https://ccore.newebpay.test/API/Logistic/printLabel', 'fields' => [ 'EncryptData_' => 'enc:' . (string) $payload['MerchantOrderNo'] ] ];
+			return [ 'action_url' => 'https://ccore.newebpay.test/API/Logistic/printLabel', 'fields' => [ 'EncryptData_' => 'enc:' . implode( ',', (array) $payload['MerchantOrderNo'] ) ] ];
 		}
 
 		public function modify_shipment( array $payload ): array {
@@ -819,7 +820,7 @@ namespace {
 		$print_context = [ 'labels' => [ [ 'provider_trade_no' => 'P1', 'cvs_payment_no' => '', 'cvs_validation_no' => '', 'shipping_method' => D4::METHOD, 'logistics_subtype' => '' ] ] ];
 		$key = $requester()->get_print_url( [ 'P1' ], $print_context );
 		$sent = D4::calls( 'print' );
-		$good = '' !== $key && 1 === count( $sent ) && json_encode( [ $grant ] ) === ( $sent[0][1]['MerchantOrderNo'] ?? null );
+		$good = '' !== $key && 1 === count( $sent ) && [ $grant ] === ( $sent[0][1]['MerchantOrderNo'] ?? null );
 
 		D4::reset();
 		D4::label( 9, 57, $grant, 'P1' );

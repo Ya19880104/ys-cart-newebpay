@@ -20,6 +20,31 @@ final class YSNewebpayStoreSelector {
 		'ys_ec_newebpay_ship_ok_c2c'     => [ 'C2C', '4' ],
 		'ys_ec_newebpay_ship_711_b2c'    => [ 'B2C', '1' ],
 	];
+	/** 門市地圖的商店訂單編號＝這個前綴加上識別碼，回來時沒有額外資料也找得回是哪一次選門市。 */
+	private const ORDER_NO_PREFIX = 'YSMAP';
+
+	/** 每次選門市的識別碼：20 個英數字，隨機、不重複。藍新的額外資料欄（ExtraData）上限就是 20 字。 */
+	public static function new_map_id(): string {
+		return bin2hex( random_bytes( 10 ) );
+	}
+
+	/**
+	 * 門市地圖的內層欄位。
+	 *
+	 * @return array<string,string>
+	 */
+	public static function map_request( string $shipping_id, string $map_id ): array {
+		[ $lgs_type, $ship_type ] = self::METHOD_MAP[ $shipping_id ] ?? [ '', '' ];
+
+		return [
+			'LgsType'         => $lgs_type,
+			'ShipType'        => $ship_type,
+			'MerchantOrderNo' => self::ORDER_NO_PREFIX . $map_id,
+			'TimeStamp'       => (string) time(),
+			'ReturnURL'       => rest_url( 'ys-ecommerce/v1/newebpay/store-callback' ),
+			'ExtraData'       => $map_id,
+		];
+	}
 
 	/**
 	 * @return array{action_url:string,fields:array<string,string>,temp_id:string}|false
@@ -34,19 +59,18 @@ final class YSNewebpayStoreSelector {
 			return false;
 		}
 
-		$cart_scope              = self::sanitize_cart_scope( $cart_scope );
-		$return_url              = self::sanitize_return_url( $return_url, $cart_scope );
-		[ $lgs_type, $ship_type ] = self::METHOD_MAP[ $shipping_id ];
-		$temp_id                 = wp_generate_uuid4();
-		$merchant_order_no       = substr( 'YSMAP' . str_replace( '-', '', $temp_id ), 0, 30 );
+		$cart_scope = self::sanitize_cart_scope( $cart_scope );
+		$return_url = self::sanitize_return_url( $return_url, $cart_scope );
+		$temp_id    = self::new_map_id();
+		$map        = self::map_request( $shipping_id, $temp_id );
 
 		set_transient(
 			'ys_ec_newebpay_map_' . $temp_id,
 			[
 				'shipping_id'       => $shipping_id,
-				'merchant_order_no' => $merchant_order_no,
-				'lgs_type'          => $lgs_type,
-				'ship_type'         => $ship_type,
+				'merchant_order_no' => $map['MerchantOrderNo'],
+				'lgs_type'          => $map['LgsType'],
+				'ship_type'         => $map['ShipType'],
 				'user_id'           => get_current_user_id(),
 				'cart_scope'        => $cart_scope,
 				'return_url'         => $return_url,
@@ -60,17 +84,7 @@ final class YSNewebpayStoreSelector {
 			return false;
 		}
 
-		$form = $client->build_store_map_form(
-			[
-				'MerchantOrderNo' => $merchant_order_no,
-				'LgsType'         => $lgs_type,
-				'ShipType'        => $ship_type,
-				'ReturnURL'       => rest_url( 'ys-ecommerce/v1/newebpay/store-callback' ),
-				'TimeStamp'       => (string) time(),
-				'ExtraData'       => $temp_id,
-			]
-		);
-
+		$form            = $client->build_store_map_form( $map );
 		$form['temp_id'] = $temp_id;
 
 		return $form;
@@ -97,8 +111,10 @@ final class YSNewebpayStoreSelector {
 		$merchant_order_no = sanitize_text_field( (string) ( $data['MerchantOrderNo'] ?? '' ) );
 
 		$map_data = '' !== $temp_id ? get_transient( 'ys_ec_newebpay_map_' . $temp_id ) : false;
-		if ( ! is_array( $map_data ) && '' !== $merchant_order_no ) {
-			$map_data = self::find_map_data_by_order_no( $merchant_order_no );
+		if ( ! is_array( $map_data ) && str_starts_with( $merchant_order_no, self::ORDER_NO_PREFIX ) ) {
+			// 回來的資料沒有額外資料時，商店訂單編號裡也有同一個識別碼。
+			$temp_id  = substr( $merchant_order_no, strlen( self::ORDER_NO_PREFIX ) );
+			$map_data = get_transient( 'ys_ec_newebpay_map_' . $temp_id );
 		}
 
 		if ( ! is_array( $map_data ) ) {
@@ -129,42 +145,10 @@ final class YSNewebpayStoreSelector {
 			'selected_at'   => current_time( 'mysql' ),
 		];
 
-		if ( '' !== $temp_id ) {
-			set_transient( 'ys_ec_newebpay_store_' . $temp_id, $store_info, 30 * MINUTE_IN_SECONDS );
-			delete_transient( 'ys_ec_newebpay_map_' . $temp_id );
-		}
+		set_transient( 'ys_ec_newebpay_store_' . $temp_id, $store_info, 30 * MINUTE_IN_SECONDS );
+		delete_transient( 'ys_ec_newebpay_map_' . $temp_id );
 
 		self::render_callback_page( $store_info );
-	}
-
-	/**
-	 * @return array<string,mixed>|false
-	 */
-	private static function find_map_data_by_order_no( string $merchant_order_no ) {
-		global $wpdb;
-
-		$merchant_order_no = sanitize_text_field( $merchant_order_no );
-		if ( '' === $merchant_order_no || ! isset( $wpdb ) ) {
-			return false;
-		}
-
-		$like = $wpdb->esc_like( '_transient_ys_ec_newebpay_map_' ) . '%';
-		$rows = $wpdb->get_results(
-			$wpdb->prepare(
-				"SELECT option_value FROM {$wpdb->options} WHERE option_name LIKE %s LIMIT 100",
-				$like
-			),
-			ARRAY_A
-		);
-
-		foreach ( (array) $rows as $row ) {
-			$map_data = maybe_unserialize( $row['option_value'] ?? '' );
-			if ( is_array( $map_data ) && $merchant_order_no === (string) ( $map_data['merchant_order_no'] ?? '' ) ) {
-				return $map_data;
-			}
-		}
-
-		return false;
 	}
 
 	private static function sanitize_cart_scope( string $scope ): string {
@@ -208,7 +192,10 @@ final class YSNewebpayStoreSelector {
 	 */
 	private static function render_callback_page( array $store_info ): void {
 		$json_data = wp_json_encode( $store_info, JSON_UNESCAPED_UNICODE );
-		$checkout_url = esc_url( $store_info['return_url'] ?? self::checkout_url() );
+		// 這個網址放進 script，不是 HTML 屬性：用 esc_url() 會把 & 變成 &#038;，第二個以後的參數就掉了。
+		$checkout_url = esc_url_raw( $store_info['return_url'] ?? self::checkout_url() );
+		// WordPress 的 REST 回應已先送 application/json 與 nosniff；不改成 text/html，瀏覽器會把這一頁當文字顯示，不執行 script。
+		header( 'Content-Type: text/html; charset=UTF-8' );
 		?>
 		<!doctype html>
 		<html>

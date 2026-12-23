@@ -41,6 +41,9 @@ namespace {
 		public static array $decoded = [];
 		/** true＝藍新驗章替身回 null（簽章不對）。 */
 		public static bool $verify_fail = false;
+		/** 藍新的付款方式開關（供應商、付款能力、方式任一層關掉時，閘道讀到的都是關）。 */
+		public static bool $methods_on = true;
+		public static bool $provider_on = true;
 		public static array $filters = [];
 		public static array $actions = [];
 		public static array $mpg_calls = [];
@@ -160,6 +163,7 @@ namespace {
 		public static function reset(): void {
 			self::$schema = null;
 			self::$schema_misses = [];
+			self::$methods_on = self::$provider_on = true;
 			self::$options = [ 'admin_email' => 'owner@shop.test', 'blogname' => 'Fixture Shop' ];
 			self::$add_option_fail = false;
 			self::$wp_semantics = false;
@@ -716,6 +720,10 @@ namespace {
 		return add_filter( $hook, $callback, $priority, $accepted_args );
 	}
 
+	function has_action( string $hook, mixed $callback = false ): bool {
+		return ! empty( D5::$filters[ $hook ] );
+	}
+
 	function apply_filters( string $hook, mixed $value, mixed ...$args ): mixed {
 		$callbacks = D5::$filters[ $hook ] ?? [];
 		usort( $callbacks, static fn( array $a, array $b ): int => $a[1] <=> $b[1] );
@@ -1241,11 +1249,20 @@ namespace YangSheep\YSCartNewebpay\Gateway\Newebpay {
 		}
 
 		public static function is_method_enabled( string $method_key ): bool {
-			return true;
+			return \D5::$provider_on && \D5::$methods_on;
+		}
+
+		/** 結帳清單沒存過（全部都算在內）的站：關著的那一列打不開。 */
+		public static function is_method_switchable( string $method_key ): bool {
+			return self::is_method_enabled( $method_key );
+		}
+
+		public static function is_payment_open(): bool {
+			return \D5::$provider_on;
 		}
 
 		public static function is_global_enabled(): bool {
-			return true;
+			return \D5::$provider_on;
 		}
 
 		public static function is_logistics_method_enabled( string $method_id ): bool {
@@ -1304,6 +1321,11 @@ namespace {
 	// init() 掛回跳網域 filter 時，這裡的 add_filter 替身要求 callable，類別要先在。
 	if ( is_readable( $root . '/src/Analytics/YSNewebpayOrderSourceReturnHosts.php' ) ) {
 		require_once $root . '/src/Analytics/YSNewebpayOrderSourceReturnHosts.php';
+	}
+	foreach ( [ 'Admin/YSNewebpayOrderShipmentHint', 'Shipping/Newebpay/YSNewebpayShipmentRefusal', 'Shipping/Newebpay/YSNewebpayShipmentOrderNumber', 'Shipping/Newebpay/YSNewebpayCheckoutPairing' ] as $class ) {
+		if ( is_readable( $root . '/src/' . $class . '.php' ) ) {
+			require_once $root . '/src/' . $class . '.php';
+		}
 	}
 	foreach ( [
 		'src/Gateway/Newebpay/YSNewebpayGatewayBase.php',
@@ -1426,11 +1448,12 @@ namespace {
 	$ledger = static fn( int $id ): array => is_array( D5::detail( $id )['_ys_newebpay_late_settlements'] ?? null ) ? D5::detail( $id )['_ys_newebpay_late_settlements'] : [];
 	$late_events = static fn(): array => array_values( array_filter( D5::$events, static fn( array $e ): bool => 'newebpay_late_settlement' === $e['action'] ) );
 	$no_transition = static fn(): bool => [] === array_filter( D5::$lifecycle, static fn( array $c ): bool => false !== $c['guard'] );
-	// 舊號付款只該多出遲到付款帳本與店家信的「已通知」認領（認領鍵另由 T-NW-7、T-NW-16、T-NW-17 核），其餘欄位不動。
+	// 舊號付款只該多出遲到付款帳本、店家信的「已通知」認領（認領鍵另由 T-NW-7、T-NW-16、T-NW-17 核）
+	// 與給 YS CART 的紀錄（1.1.3 起，內容由 v1130_unpaid_redirect_reopen_behavior 核），其餘欄位不動。
 	$without_ledger = static function ( int $id ): array {
 		$order = D5::$orders[ $id ];
 		$detail = D5::detail( $id );
-		unset( $detail['_ys_newebpay_late_settlements'], $detail['_ys_newebpay_unapplied_notices'] );
+		unset( $detail['_ys_newebpay_late_settlements'], $detail['_ys_newebpay_unapplied_notices'], $detail['_ys_newebpay_late_paid'] );
 		$order['payment_detail'] = $detail;
 		unset( $order['updated_at'] );
 		return $order;
@@ -1805,7 +1828,8 @@ namespace {
 		$detail = D5::detail( D5::ID );
 		$check( 'R8b CAS 讀寫之間別的寫入者改了明細：重讀重放後兩邊都在', $injected && $has_form( $result )
 			&& 'kept' === ( $detail['other_writer_cas'] ?? null ) && $sent_number() === ( $detail['mer_trade_no'] ?? null )
-			&& $sent_number() === D5::$orders[ D5::ID ]['gateway_trade_no'] );
+			// 1.1.3 重釘：YS CART 3.0.5 起，當場付款的訂單交易編號欄留空等藍新交易編號（才會依時間開放重付）；更早的版本照舊寫商店訂單編號。
+			&& ( class_exists( \YangSheep\Ecommerce\Services\Payment\YSPaymentLateSuccess::class ) ? '' : $sent_number() ) === D5::$orders[ D5::ID ]['gateway_trade_no'] );
 	} );
 
 	$r9 = [
@@ -2264,6 +2288,35 @@ namespace {
 		$check( 'R22c 目前是藍新嘗試，但最上層兩個號碼鍵不一致：退款拒絕、0 次對外（不猜用哪一個）', empty( $result['success'] )
 			&& 'rejected_terminal' === ( $result['outcome'] ?? null ) && [] === D5::$refund_calls && [] === D5::$query_calls,
 			'refund_calls=' . json_encode( D5::$refund_calls ) );
+	} );
+
+	$cell( 'R22d 關掉藍新之後：新訂單選不到，已送出的付款照樣入帳、照樣退款', static function () use ( $check, $nwp_to_nwp, $notify, $paid, $ok_200 ): void {
+		D5::reset();
+		$nwp_to_nwp();
+		$gateway = new YSNewebpayCreditGateway();
+		$was_on  = $gateway->is_enabled() && $gateway->is_available( [ 'total' => 100 ] );
+		D5::$methods_on = false;
+		$listed  = $gateway->is_enabled() || $gateway->is_available( [ 'total' => 100 ] );
+		$paid_ok = $ok_200( $notify( $paid( D5::NEW ), 'r22d' ) ) && 'processing' === D5::$orders[ D5::ID ]['status'] && 1 === count( D5::$lifecycle );
+		$result  = $gateway->process_refund( D5::ID, 100.0, 'r22d', [ 'refund_request_id' => 'r22d' ] );
+		$check( 'R22d 關掉藍新之後：新訂單選不到，已送出的付款照樣入帳、照樣退款', $was_on && ! $listed && $paid_ok
+			&& $gateway->supports_gateway_refund() && ! empty( $result['success'] ) && [ [ 'credit', D5::NEW, 100 ] ] === D5::$refund_calls,
+			sprintf( 'was_on=%s listed=%s paid=%s refund_calls=%s', var_export( $was_on, true ), var_export( $listed, true ), var_export( $paid_ok, true ), json_encode( D5::$refund_calls ) ) );
+	} );
+
+	$cell( 'R22e 關掉的付款方式，「金流設置」那一列的說明寫明在哪裡關掉的；直接送出付款被擋', static function () use ( $check ): void {
+		D5::reset();
+		$gateway = new YSNewebpayCreditGateway();
+		$on      = $gateway->get_description();
+		D5::$methods_on = false;
+		$method_off = $gateway->get_description();
+		$sent = $gateway->process_payment( D5::ID );
+		D5::$provider_on = false;
+		$provider_off = $gateway->get_description();
+		$check( 'R22e 關掉的付款方式，「金流設置」那一列的說明寫明在哪裡關掉的；直接送出付款被擋',
+			[ '透過藍新 MPG 使用信用卡付款。', '在藍新設定的「金流方式」分頁關閉了，請到那裡打開。', '供應商已關閉，只用來處理先前訂單的退款。' ] === [ $on, $method_off, $provider_off ]
+				&& [ 'success' => false, 'message' => '這個付款方式目前沒有開放，請改用其他付款方式。' ] === $sent,
+			json_encode( [ $on, $method_off, $provider_off, $sent ], JSON_UNESCAPED_UNICODE ) );
 	} );
 
 	// ── R23 失敗、取號回呼在 Core 轉狀態前遇到重付（Core 守衛回 stale）──
@@ -3784,7 +3837,9 @@ namespace {
 
 	// Core 的 CAS：輸的一方重讀到與自己要寫的內容相同時回 NO_OP，decision 仍是它自己 closure 設的值（YSPaymentDetailStore :640-642）。
 	// 外掛只能在「這一次真的寫入（UPDATED）」時寄，否則兩個並行的同內容寫入會各寄一封。
-	// $nth：要被另一個行程搶先的是這一份的第幾次 Core 寫入（舊嘗試是 1＝遲到付款帳本、2＝已通知認領；不認得的號碼是 1＝已通知認領）。
+	// $nth：要被另一個行程搶先的是這一份的第幾次 Core 寫入。舊嘗試依序是遲到付款帳本、給 YS CART 的紀錄（YS CART 3.0.5 起才寫）、已通知認領；
+	// 不認得的號碼沒有帳本那一次。$claim_nth 是已通知認領在不認得的號碼是第幾次，舊嘗試再加一。
+	$claim_nth         = class_exists( \YangSheep\Ecommerce\Services\Payment\YSPaymentLateSuccess::class ) ? 2 : 1;
 	$same_content_race = static function ( array $nth = [ 1 ] ) {
 		$seen = 0;
 		return static function ( string $kind, int $id, array $writes ) use ( &$seen, $nth ): mixed {
@@ -3802,10 +3857,10 @@ namespace {
 			return 0;
 		};
 	};
-	$cell( 'T-NW-11 並行同內容寫入（Core 回 NO_OP）：舊嘗試帳本、不認得的已通知認領都由另一個行程寫入時，這一份回 200 但不寄信（恰好一封由寫入的一方寄）', static function () use ( $check, $nwp_to_nwp, $repay_and_trim, $notify, $paid, $ok_200, $ledger, $late_events, $unapplied_events, $store_notices, $notice_claims, $same_content_race ): void {
+	$cell( 'T-NW-11 並行同內容寫入（Core 回 NO_OP）：舊嘗試帳本、不認得的已通知認領都由另一個行程寫入時，這一份回 200 但不寄信（恰好一封由寫入的一方寄）', static function () use ( $check, $nwp_to_nwp, $repay_and_trim, $notify, $paid, $ok_200, $ledger, $late_events, $unapplied_events, $store_notices, $notice_claims, $same_content_race, $claim_nth ): void {
 		$out = [];
 		// 舊嘗試：帳本與已通知認領都由另一個行程搶先寫入；或帳本由這一份寫入、認領被另一個行程搶先。兩種都由另一個行程寄，這一份不寄。
-		foreach ( [ 'retired' => [ 1, 2 ], 'retired_claim_only' => [ 2 ] ] as $name => $nth ) {
+		foreach ( [ 'retired' => range( 1, $claim_nth + 1 ), 'retired_claim_only' => [ $claim_nth + 1 ] ] as $name => $nth ) {
 			D5::reset();
 			$nwp_to_nwp();
 			D5::$before_update = $same_content_race( $nth );
@@ -3817,7 +3872,7 @@ namespace {
 		D5::reset();
 		$nwp_to_nwp();
 		D5::$before_lifecycle = $repay_and_trim;
-		D5::$before_update    = $same_content_race();
+		D5::$before_update    = $same_content_race( range( 1, $claim_nth ) );
 		$unknown = $notify( $paid( D5::NEW ), 't-nw-11-unknown' );
 		$out['unknown'] = $ok_200( $unknown ) && 1 === count( $unapplied_events() ) && 1 === count( $notice_claims( D5::ID ) )
 			&& [] === D5::$core_mails && [] === D5::$mails;
@@ -3825,11 +3880,14 @@ namespace {
 			! in_array( false, $out, true ), json_encode( $out ) );
 	} );
 
-	$cell( 'T-NW-12 不認得的已付款：訂單事件寫成但已通知認領寫不進去，回 500、不寄信、記 CRITICAL；之後的重送在控制器已是乾淨查無（404＋CRITICAL），不寄信', static function () use ( $check, $nwp_to_nwp, $repay_and_trim, $notify, $paid, $status_is, $unapplied_events, $store_notices, $notice_claims, $options_written ): void {
+	$cell( 'T-NW-12 不認得的已付款：訂單事件寫成但已通知認領寫不進去，回 500、不寄信、記 CRITICAL；之後的重送在控制器已是乾淨查無（404＋CRITICAL），不寄信', static function () use ( $check, $nwp_to_nwp, $repay_and_trim, $notify, $paid, $status_is, $unapplied_events, $store_notices, $notice_claims, $options_written, $claim_nth ): void {
 		D5::reset();
 		$nwp_to_nwp();
 		D5::$before_lifecycle = $repay_and_trim;
-		D5::$before_update    = static fn( string $kind ): mixed => 'core' === $kind ? false : null;
+		$writes               = 0;
+		D5::$before_update    = static function ( string $kind ) use ( &$writes, $claim_nth ): mixed {
+			return 'core' === $kind && ++$writes >= $claim_nth ? false : null;
+		};
 		$first    = $notify( $paid( D5::NEW ), 't-nw-12' );
 		$first_ok = $status_is( $first, 500 ) && 1 === count( $unapplied_events() ) && [] === $notice_claims( D5::ID ) && [] === D5::$core_mails && [] === D5::$mails
 			&& D5::logged( 'error', 'CRITICAL', [ 'order_id' => D5::ID, 'merchant_order_no' => D5::NEW, 'notice' => 'claim_failed' ] );
@@ -3949,13 +4007,13 @@ namespace {
 			! in_array( false, $out, true ), json_encode( $out ) );
 	} );
 
-	$cell( 'T-NW-17 舊嘗試已付款、帳本寫成但「已通知」認領寫不進去：回 500、不寄、記 CRITICAL（notice=claim_failed）；藍新重送時帳本已在，認領寫成才寄恰好一封；再送不再寄', static function () use ( $check, $nwp_to_nwp, $notify, $paid, $ok_200, $status_is, $ledger, $late_events, $store_notices, $notice_claims ): void {
+	$cell( 'T-NW-17 舊嘗試已付款、帳本寫成但「已通知」認領寫不進去：回 500、不寄、記 CRITICAL（notice=claim_failed）；藍新重送時帳本已在，認領寫成才寄恰好一封；再送不再寄', static function () use ( $check, $nwp_to_nwp, $notify, $paid, $ok_200, $status_is, $ledger, $late_events, $store_notices, $notice_claims, $claim_nth ): void {
 		D5::reset();
 		$nwp_to_nwp();
 		$writes = 0;
-		// 第 1 次 Core 寫入是遲到付款帳本（照常），之後的寫入（已通知認領）都是資料庫錯誤。
-		D5::$before_update = static function ( string $kind ) use ( &$writes ): mixed {
-			return 'core' === $kind && ++$writes >= 2 ? false : null;
+		// 遲到付款帳本與給 YS CART 的紀錄照常寫入，之後的寫入（已通知認領）都是資料庫錯誤。
+		D5::$before_update = static function ( string $kind ) use ( &$writes, $claim_nth ): mixed {
+			return 'core' === $kind && ++$writes >= $claim_nth + 1 ? false : null;
 		};
 		$out   = [];
 		$first = $notify( $paid( D5::OLD ), 't-nw-17' );

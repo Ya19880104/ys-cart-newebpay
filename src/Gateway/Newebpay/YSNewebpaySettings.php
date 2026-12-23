@@ -8,12 +8,14 @@ use YangSheep\Ecommerce\Admin\YSAdminAssets;
 use YangSheep\Ecommerce\Admin\Partials\YSAdminTextPartial;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentLifecycleService;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentMerchantTradeNo;
+use YangSheep\Ecommerce\Services\Payment\YSPaymentMethodSwitch;
 use YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState;
 use YangSheep\Ecommerce\Services\Checkout\YSCheckoutAllowlistMerge;
 use YangSheep\Ecommerce\Utils\YSCrypto;
 use YangSheep\Ecommerce\Utils\YSLogger;
 use YangSheep\Ecommerce\YSEcommerce;
 use YangSheep\YSCartNewebpay\Plugin;
+use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayStoreMapCheck;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -96,6 +98,7 @@ final class YSNewebpaySettings {
 	 * 核心有中央浮出通知（YSAdminNoticePartial::feedback）時只交給它：右下浮出、不放帶框提示，送出後由核心從網址拿掉
 	 * ys_ec_newebpay_disabled，重新整理不會再跳。沒有的核心照舊掛 admin_notices、帶 WordPress 通知外框，讓 YS CART 的
 	 * 通知搬移規則收進頁內（同 YS CART 的 YSPaymentListBadNotice）。
+	 * 沒有中央浮出通知的核心不會拿掉這個參數：在供應商管理頁再打開藍新時網址還帶著，供應商已經開著就不印。
 	 */
 	public static function render_disabled_notice(): void {
 		if ( ! current_user_can( 'manage_options' ) ) {
@@ -105,7 +108,7 @@ final class YSNewebpaySettings {
 		$flag = isset( $_GET[ self::DISABLED_NOTICE_ARG ] ) && is_string( $_GET[ self::DISABLED_NOTICE_ARG ] )
 			? sanitize_key( wp_unslash( $_GET[ self::DISABLED_NOTICE_ARG ] ) )
 			: '';
-		if ( self::PROVIDERS_PAGE !== $page || '1' !== $flag ) {
+		if ( self::PROVIDERS_PAGE !== $page || '1' !== $flag || self::is_provider_enabled() ) {
 			return;
 		}
 
@@ -219,6 +222,40 @@ final class YSNewebpaySettings {
 
 		$alias = $method . '_enabled';
 		return self::is_global_enabled() && '1' === self::get( $alias, '0' );
+	}
+
+	/** 供應商的付款有沒有開。 */
+	public static function is_payment_open(): bool {
+		return method_exists( YSProviderLifecycleState::class, 'is_capability_enabled' )
+			? YSProviderLifecycleState::is_capability_enabled( 'ys_newebpay', 'payment', Plugin::manifest() )
+			: self::is_global_enabled();
+	}
+
+	/**
+	 * 這一種付款方式能不能在 YS CART「金流設置」那一列開關。
+	 *
+	 * 那一列只看結帳清單，按下去會同時寫清單與這一種方式自己的開關。單獨關掉、也不在清單裡的，在那裡就打得開；
+	 * 還在清單裡（或清單沒存過＝全部都算在內）卻關著的，那一列會顯示成開著、結帳頁沒有，所以鎖住，請店家到藍新設定頁打開。
+	 */
+	public static function is_method_switchable( string $method ): bool {
+		if ( self::is_method_enabled( $method ) ) {
+			return true;
+		}
+		$method_id = self::METHOD_KEY_TO_ID[ $method ] ?? '';
+		if ( '' === $method_id || ! class_exists( YSPaymentMethodSwitch::class ) || ! self::is_payment_open() ) {
+			return false;
+		}
+
+		return ! YSPaymentMethodSwitch::in_list( YSPaymentMethodSwitch::checkout_list( YSEcommerce::get_instance() ), $method_id );
+	}
+
+	/** 藍新設定頁裡這一種付款方式的開關（分期在「分期設定」分頁）；供應商關著時設定頁打不開，給供應商管理頁。 */
+	public static function method_url( string $method ): string {
+		if ( ! self::is_payment_open() ) {
+			return admin_url( 'admin.php?page=' . self::PROVIDERS_PAGE );
+		}
+
+		return admin_url( 'admin.php?page=ys-provider-newebpay&tab=' . ( 'inst' === $method ? 'installment' : 'payment' ) . '#' . ( self::SETTING_KEYS[ $method . '_enabled' ] ?? '' ) );
 	}
 
 	public static function is_logistics_method_enabled( string $method_id ): bool {
@@ -422,6 +459,8 @@ final class YSNewebpaySettings {
 		$return_url          = YSNewebpayCallbackControllerProxy::return_url();
 		$store_callback_url  = rest_url( 'ys-ecommerce/v1/newebpay/store-callback' );
 		$shipping_notify_url = rest_url( 'ys-ecommerce/v1/newebpay/shipping-notify' );
+		// 顧客開不了門市地圖時留下的原因，樣板印在「物流方式」分頁最上面。
+		$store_map_notes     = 'shipping' === $tab ? YSNewebpayStoreMapCheck::store_notes() : [];
 
 		if ( class_exists( YSAdminApp::class ) ) {
 			YSAdminApp::open( '藍新 NewebPay 設定', '金物流 / 藍新' );
@@ -576,8 +615,36 @@ final class YSNewebpaySettings {
 		}
 		if ( $is_payment ) {
 			self::merge_into_checkout_list( array_keys( array_filter( $changed ) ) );
+			self::remove_from_checkout_list( array_keys( array_diff_key( $changed, array_filter( $changed ) ) ) );
 		}
 		return true;
+	}
+
+	/**
+	 * 在藍新設定頁關掉的付款方式也移出結帳清單，和「金流設置」那一列同一個結果，那一列就能直接再打開。
+	 * 清單沒存過（不限）或讀不懂時不動。別的請求同時改了清單就重讀再試。
+	 *
+	 * @param list<string> $method_ids
+	 */
+	private static function remove_from_checkout_list( array $method_ids ): void {
+		$ec = YSEcommerce::get_instance();
+		if ( [] === $method_ids || ! class_exists( YSPaymentMethodSwitch::class ) || ! method_exists( $ec, 'compare_and_set_setting' ) ) {
+			return;
+		}
+
+		$result = 'lost';
+		for ( $round = 0; 'lost' === $result && $round < 8; $round++ ) {
+			$raw  = $ec->get_setting( 'gateway_enabled_list', '' );
+			$list = YSPaymentMethodSwitch::read_list( $raw, $malformed );
+			$kept = array_values( array_diff( $list ?? [], $method_ids ) );
+			if ( null === $list || $malformed || count( $kept ) === count( $list ) ) {
+				return;
+			}
+			$result = $ec->compare_and_set_setting( 'gateway_enabled_list', $raw, (string) wp_json_encode( $kept, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ) );
+		}
+		if ( 'written' !== $result ) {
+			YSLogger::warning( 'newebpay', '藍新付款方式未能移出結帳顯示清單', [ 'list' => 'gateway_enabled_list', 'methods' => $method_ids, 'result' => $result ] );
+		}
 	}
 
 	/** @param list<string> $method_ids */

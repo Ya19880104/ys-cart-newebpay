@@ -13,6 +13,7 @@
  * @var string $return_url
  * @var string $store_callback_url
  * @var string $shipping_notify_url
+ * @var list<string> $store_map_notes
  */
 
 defined( 'ABSPATH' ) || exit;
@@ -154,7 +155,11 @@ $logistics_descriptions = [
 			<div class="ys-ec-card">
 				<h3><span class="dashicons dashicons-store"></span> <?php esc_html_e( 'NewebPay 物流方式', 'ys-cart-newebpay' ); ?></h3>
 				<div class="inside">
-					<p class="description"><?php esc_html_e( '運費、免運門檻與排序請到 YS CART 物流設定管理。免運門檻以折扣前商品小計計算。', 'ys-cart-newebpay' ); ?> <a href="<?php echo esc_url( admin_url( 'admin.php?page=ys-ec-shipping' ) ); ?>"><?php esc_html_e( '前往物流設定', 'ys-cart-newebpay' ); ?></a></p>
+					<?php
+					foreach ( $store_map_notes as $note ) {
+						echo '<p class="ys-ec-notice ys-ec-notice-error" role="alert">' . esc_html( $note ) . '</p>';
+					}
+					?><p class="description"><?php esc_html_e( '運費、免運門檻與排序請到 YS CART 物流設定管理。免運門檻以折扣前商品小計計算。', 'ys-cart-newebpay' ); ?> <a href="<?php echo esc_url( admin_url( 'admin.php?page=ys-ec-shipping' ) ); ?>"><?php esc_html_e( '前往物流設定', 'ys-cart-newebpay' ); ?></a></p>
 
 					<?php foreach ( (array) ( $settings['logistics'] ?? [] ) as $method_id => $method ) : ?>
 						<div class="ys-ec-form-group ysca-field ysca-card--soft ysca-card--inset">
@@ -216,6 +221,7 @@ $logistics_descriptions = [
 					<div class="ys-ec-form-group ysca-field">
 						<label><strong><?php esc_html_e( '物流通知', 'ys-cart-newebpay' ); ?></strong></label>
 						<input class="ysca-input ysca-field--lg" type="text" readonly value="<?php echo esc_attr( $shipping_notify_url ); ?>">
+						<p class="description"><?php esc_html_e( '請把這個網址提供給藍新客服登記，配送中、到店的狀態才會自動更新；沒有登記時，可以在訂單頁按「查詢狀態」。', 'ys-cart-newebpay' ); ?></p>
 					</div>
 				</div>
 			</div>

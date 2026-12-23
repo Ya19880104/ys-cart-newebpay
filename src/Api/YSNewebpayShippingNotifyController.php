@@ -11,8 +11,13 @@ use YangSheep\Ecommerce\Services\Shipping\YSShippingPipelineService;
 use YangSheep\Ecommerce\Utils\YSLogger;
 use YangSheep\YSCartNewebpay\Logistics\Newebpay\YSNewebpayLogisticsClient;
 use YangSheep\YSCartNewebpay\Services\Shipping\Adapters\YSNewebpayAdapter;
+use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayShipmentOrderNumber;
 
 defined( 'ABSPATH' ) || exit;
+
+if ( ! class_exists( YSNewebpayShipmentOrderNumber::class, false ) ) {
+	require_once dirname( __DIR__ ) . '/Shipping/Newebpay/YSNewebpayShipmentOrderNumber.php';
+}
 
 /**
  * 藍新物流貨態通知。
@@ -20,7 +25,8 @@ defined( 'ABSPATH' ) || exit;
  * 身分：通知只套到能證明身分的那一張藍新物流單。
  * - 新號：物流單的 merchant_trade_no（＝實送商店訂單編號）相等；通知帶藍新交易編號時也要等於物流單的 provider_trade_no。
  * - 舊外掛號 `YSL{訂單ID}T{秒}`：只認那張訂單上 provider_trade_no 等於舊號或等於通知藍新交易編號的物流單。
- * 對不到、撞到兩張、身分不符都不寫；不用號碼裡的訂單 ID、付款欄或追蹤碼退回去推進訂單。
+ * - 取貨不付款的單取消後重新建立，送的是同一個編號：先認沒有取消的那一張；帶的物流單號是先前取消那張的就不套用。
+ * 對不到、沒取消的撞到兩張、身分不符都不寫；不用號碼裡的訂單 ID、付款欄或追蹤碼退回去推進訂單。
  *
  * 不設時間鎖：同一份通知可能是藍新的合法重送，驗章通過後一律照內容處理。冪等靠兩件事：
  * - 物流單列 status_detail 裡的已處理標記（processed_events），只在這份通知處理成功、而且寫進物流單列之後才有。
@@ -138,7 +144,7 @@ final class YSNewebpayShippingNotifyController {
 		$detail   = self::status_detail( $data );
 		$event_id = self::event_id( $merchant_order_no, $detail );
 
-		$match = self::find_label( $merchant_order_no, $trade_no );
+		$match = self::find_label( $merchant_order_no, $trade_no, $detail['lgs_no'] );
 		if ( 'error' === $match['state'] ) {
 			self::log_unmatched( $match['state'], $merchant_order_no, $trade_no, $status );
 			return self::retry();
@@ -169,7 +175,7 @@ final class YSNewebpayShippingNotifyController {
 		$label_id = (int) $label->id;
 		$outcome  = self::with_order_serialization( $order_id, static function () use ( $merchant_order_no, $trade_no, $order_id, $label_id, $status, $detail, $event_id ): array {
 			// 拿到序列化之後重讀重核：同一張物流單、同一張訂單。
-			$lookup = self::find_label( $merchant_order_no, $trade_no );
+			$lookup = self::find_label( $merchant_order_no, $trade_no, $detail['lgs_no'] );
 			if ( 'error' === $lookup['state'] ) {
 				return self::retry();
 			}
@@ -296,7 +302,7 @@ final class YSNewebpayShippingNotifyController {
 	/** @param array<string,string> $detail */
 	private static function finish_after_hook( int $order_id, int $label_id, string $merchant_order_no, string $trade_no, string $status, array $detail, string $event_id ): array {
 		return self::with_order_serialization( $order_id, static function () use ( $order_id, $label_id, $merchant_order_no, $trade_no, $status, $detail, $event_id ): array {
-			$lookup = self::find_label( $merchant_order_no, $trade_no );
+			$lookup = self::find_label( $merchant_order_no, $trade_no, $detail['lgs_no'] );
 			if ( 'error' === $lookup['state'] ) {
 				return self::retry();
 			}
@@ -454,7 +460,7 @@ final class YSNewebpayShippingNotifyController {
 			'ret_id'     => sanitize_text_field( (string) ( $data['RetId'] ?? '' ) ),
 			'ret_string' => sanitize_text_field( (string) ( $data['RetString'] ?? '' ) ),
 			'event_time' => sanitize_text_field( (string) ( $data['EventTime'] ?? '' ) ),
-			'lgs_no'     => sanitize_text_field( (string) ( $data['LgsNo'] ?? '' ) ),
+			'lgs_no'     => YSNewebpayShipmentOrderNumber::issued( $data['LgsNo'] ?? '' ),
 			'trade_type' => sanitize_text_field( (string) ( $data['TradeType'] ?? '' ) ),
 			'lgs_type'   => sanitize_text_field( (string) ( $data['LgsType'] ?? '' ) ),
 			'ship_type'  => sanitize_text_field( (string) ( $data['ShipType'] ?? '' ) ),
@@ -474,16 +480,18 @@ final class YSNewebpayShippingNotifyController {
 	}
 
 	/**
+	 * 取貨不付款的單重新建立時送同一個編號，所以同一個編號可以有好幾張：先認沒有取消的那一張。
+	 *
 	 * @return array{state:string,label:?object}
-	 *         state：found｜none｜collision｜mismatch｜error
+	 *         state：found｜none｜collision（沒取消的有兩張以上）｜mismatch｜error
 	 */
-	private static function find_label( string $merchant_order_no, string $trade_no ): array {
+	private static function find_label( string $merchant_order_no, string $trade_no, string $lgs_no ): array {
 		global $wpdb;
 		$table  = YSShippingHandler::table();
 		$legacy = false;
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE merchant_trade_no = %s AND provider = %s ORDER BY id DESC LIMIT 2", $merchant_order_no, 'newebpay' ) );
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE merchant_trade_no = %s AND provider = %s ORDER BY id DESC LIMIT 20", $merchant_order_no, 'newebpay' ) );
 		if ( '' !== (string) ( $wpdb->last_error ?? '' ) || ! is_array( $rows ) ) {
 			return [ 'state' => 'error', 'label' => null ];
 		}
@@ -504,14 +512,23 @@ final class YSNewebpayShippingNotifyController {
 			}
 		}
 
-		if ( count( $rows ) > 1 ) {
+		$rows    = array_values( array_filter( $rows, 'is_object' ) );
+		$current = array_values( array_filter( $rows, static fn ( object $row ): bool => empty( $row->is_cancelled ) && 'cancelled' !== ( $row->status ?? '' ) ) );
+		if ( count( $current ) > 1 ) {
 			return [ 'state' => 'collision', 'label' => null ];
 		}
-		if ( [] === $rows || ! is_object( $rows[0] ) ) {
+		if ( [] === $rows ) {
 			return [ 'state' => 'none', 'label' => null ];
 		}
 
-		$label = $rows[0];
+		// 全部都取消了：用最後一張，後面照「物流單已取消」處理。
+		$label = $current[0] ?? $rows[0];
+		// 通知沒有藍新交易編號時只能看物流單號：是先前取消的那張的、不是這一張的，就不套用。
+		// 這一張還沒有物流單號、或在藍新重新取過號的照收。
+		$number = static fn ( object $row ): string => YSNewebpayShipmentOrderNumber::issued( $row->tracking_number ?? '' );
+		if ( '' !== $lgs_no && ! in_array( $number( $label ), [ '', $lgs_no ], true ) && in_array( $lgs_no, array_map( $number, $rows ), true ) ) {
+			return [ 'state' => 'mismatch', 'label' => null ];
+		}
 		if ( ! str_starts_with( (string) ( $label->shipping_method ?? '' ), 'ys_ec_newebpay_ship_' )
 			|| ( ! $legacy && '' !== $trade_no && ! hash_equals( (string) ( $label->provider_trade_no ?? '' ), $trade_no ) ) ) {
 			return [ 'state' => 'mismatch', 'label' => null ];
@@ -527,11 +544,11 @@ final class YSNewebpayShippingNotifyController {
 			'status'            => $status,
 		];
 		if ( 'collision' === $state ) {
-			self::log( 'error', '物流通知的商店訂單編號撞號（對到兩張以上標籤），未套用', $context );
+			self::log( 'error', '物流通知的商店訂單編號撞號（對到兩張以上沒有取消的標籤），未套用', $context );
 			return;
 		}
 		if ( 'mismatch' === $state ) {
-			self::log( 'error', '物流通知的號碼與標籤綁定不符（物流方式或藍新交易編號不同），未套用', $context );
+			self::log( 'error', '物流通知的號碼與標籤綁定不符（物流方式、藍新交易編號或物流單號不同），未套用', $context );
 			return;
 		}
 		if ( 'error' === $state ) {

@@ -2,6 +2,7 @@
 
 namespace YangSheep\YSCartNewebpay\Shipping\Newebpay;
 
+use YangSheep\Ecommerce\Admin\YSOrderAdmin;
 use YangSheep\Ecommerce\Handlers\YSShippingHandler;
 use YangSheep\Ecommerce\Services\Shipping\YSShippingDispatchAuthority;
 use YangSheep\Ecommerce\Services\Shipping\YSShippingPipelineService;
@@ -15,6 +16,18 @@ defined( 'ABSPATH' ) || exit;
 if ( ! class_exists( YSNewebpayPaymentAttempt::class, false ) ) {
 	require_once dirname( __DIR__, 2 ) . '/Gateway/Newebpay/YSNewebpayPaymentAttempt.php';
 }
+if ( ! class_exists( YSNewebpayRecipientName::class, false ) ) {
+	require_once __DIR__ . '/YSNewebpayRecipientName.php';
+}
+if ( ! class_exists( YSNewebpayShipmentOrderNumber::class, false ) ) {
+	require_once __DIR__ . '/YSNewebpayShipmentOrderNumber.php';
+}
+if ( ! class_exists( YSNewebpayShipmentRefusal::class, false ) ) {
+	require_once __DIR__ . '/YSNewebpayShipmentRefusal.php';
+}
+if ( ! class_exists( YSNewebpayShipmentAdoption::class, false ) ) {
+	require_once __DIR__ . '/YSNewebpayShipmentAdoption.php';
+}
 
 /**
  * 藍新物流 requester。
@@ -22,14 +35,16 @@ if ( ! class_exists( YSNewebpayPaymentAttempt::class, false ) ) {
  * 三種號碼分開：
  *   - 商店訂單編號（MerchantOrderNo）＝ YS CART 授權落盤的物流特店交易編號 `merchant_trade_no`，
  *     送出前 Core 已把它釘回授權值（YSShippingHandler :1104-1106）；本外掛不再自己編號。
+ *     先付款的單，授權時由 YSNewebpayShipmentOrderNumber::for_core() 交出付款時的編號，送出前再核對一次兩個相同。
  *   - 供應商物流識別＝藍新回的 TradeNo，存成標籤的 provider_trade_no。
  *   - 寄件／追蹤碼＝LgsNo 或 StorePrintNo，存成 tracking_no。
  * 1.0.13 以前外掛自編 `YSL{訂單ID}T{秒}`，那些舊標籤只有在 provider_trade_no 就是舊號時才能用原號查詢與列印。
  */
 final class YSNewebpayShippingRequester {
-	/** 藍新物流商店訂單編號限制：20 碼內英數（與 Core 物流特店交易編號上限相同）。 */
-	private const MERCHANT_ORDER_NO_PATTERN = '/^[A-Za-z0-9]{1,20}$/D';
+	private const MERCHANT_ORDER_NO_PATTERN = YSNewebpayShipmentOrderNumber::PATTERN;
 	private const LEGACY_MERCHANT_ORDER_NO  = '/^YSL(\d+)T\d+$/D';
+	/** 手冊第 16 頁：UserEmail 是 Varchar(50)。 */
+	private const MAX_EMAIL_LENGTH          = 50;
 
 	private YSNewebpayShipping $shipping;
 	private YSNewebpayLogisticsClient $client;
@@ -61,7 +76,7 @@ final class YSNewebpayShippingRequester {
 	}
 
 	/**
-	 * Core 在登記送出之前呼叫：Core 版本或介面不足、沒有授權號或格式不符就擲例外，
+	 * Core 在登記送出之前呼叫：Core 版本或介面不足、沒有授權號或格式不符、不是付款時的編號、收件人姓名太長就擲例外，
 	 * Core 判「送出前拒絕」、什麼都沒送。
 	 *
 	 * @param array<string,mixed> $order_data
@@ -70,9 +85,25 @@ final class YSNewebpayShippingRequester {
 		if ( ! self::core_ready() ) {
 			throw new \RuntimeException( self::core_not_ready_message() );
 		}
-		if ( '' === self::granted_merchant_order_no( $order_data ) ) {
-			throw new \InvalidArgumentException( '缺少 YS CART 發的物流特店交易編號，或不是 20 碼內英數，未向藍新送出建單。' );
+		$refusal = $this->refusal( $order_data );
+		if ( '' !== $refusal ) {
+			throw new \InvalidArgumentException( $refusal );
 		}
+	}
+
+	/**
+	 * 這張單現在不能送給藍新的原因；可以送就回空字串。preflight() 與 create_order() 共用。
+	 *
+	 * @param array<string,mixed> $order_data
+	 */
+	private function refusal( array $order_data ): string {
+		$granted = self::granted_merchant_order_no( $order_data );
+		if ( '' === $granted ) {
+			return '缺少 YS CART 發的物流特店交易編號，或不是 20 碼內英數，未向藍新送出建單。';
+		}
+		$number_refusal = $this->is_cod_order( $order_data ) ? '' : YSNewebpayShipmentOrderNumber::refusal( (int) ( $order_data['order_id'] ?? 0 ), $granted );
+
+		return '' !== $number_refusal ? $number_refusal : YSNewebpayRecipientName::refusal( (string) ( $order_data['receiver_name'] ?? '' ) );
 	}
 
 	/**
@@ -88,20 +119,21 @@ final class YSNewebpayShippingRequester {
 				'message' => self::core_not_ready_message(),
 			];
 		}
-		$merchant_order_no = self::granted_merchant_order_no( $order_data );
-		if ( '' === $merchant_order_no ) {
+		$refusal = $this->refusal( $order_data );
+		if ( '' !== $refusal ) {
 			// 正常流程 preflight 已擋下；這裡再守一次，什麼都不送。
 			return [
 				'success' => false,
 				'outcome' => 'provider_failed',
-				'message' => '缺少 YS CART 發的物流特店交易編號，或不是 20 碼內英數，未向藍新送出建單。',
+				'message' => $refusal,
 			];
 		}
+		$merchant_order_no = self::granted_merchant_order_no( $order_data );
 		$is_cod            = $this->is_cod_order( $order_data );
-		$params            = [
+		$params = [
 			'MerchantOrderNo' => $merchant_order_no,
 			'TradeType'       => $is_cod ? '1' : $this->shipping->get_trade_type(),
-			'UserName'        => mb_substr( sanitize_text_field( (string) ( $order_data['receiver_name'] ?? '' ) ), 0, 20 ),
+			'UserName'        => YSNewebpayRecipientName::clean( (string) ( $order_data['receiver_name'] ?? '' ) ),
 			'UserTel'         => preg_replace( '/[^0-9]/', '', (string) ( $order_data['receiver_phone'] ?? '' ) ),
 			'UserEmail'       => $this->resolve_email( $order_data ),
 			'StoreID'         => sanitize_text_field( (string) ( $order_data['receiver_store_id'] ?? '' ) ),
@@ -124,11 +156,10 @@ final class YSNewebpayShippingRequester {
 
 		$response = $this->client->create_shipment( $params );
 		if ( empty( $response['success'] ) ) {
-			return [
-				'success' => false,
-				'message' => (string) ( $response['message'] ?? 'NewebPay shipment create failed.' ),
-				'raw'     => $response,
-			];
+			$order_id = (int) ( $order_data['order_id'] ?? 0 );
+			return in_array( (string) ( $response['status'] ?? '' ), YSNewebpayShipmentAdoption::DUPLICATE_CODES, true )
+				? $this->adopt( $params, $response, $order_id )
+				: $this->create_failure( $merchant_order_no, $response, $is_cod ? 0 : $order_id );
 		}
 
 		$data = is_array( $response['data'] ?? null ) ? $response['data'] : [];
@@ -148,8 +179,9 @@ final class YSNewebpayShippingRequester {
 
 		// 只認藍新交易編號；沒有就留空，Core 會判「成功但沒有物流編號＝結果不明」，不標已建立。
 		$trade_no = sanitize_text_field( (string) ( $data['TradeNo'] ?? '' ) );
-		$tracking = sanitize_text_field( (string) ( $data['LgsNo'] ?? $data['StorePrintNo'] ?? '' ) );
-		$status   = sanitize_text_field( (string) ( $data['Status'] ?? $response['status'] ?? 'created' ) );
+		$tracking = YSNewebpayShipmentOrderNumber::tracking( $data );
+		// 建單的回覆沒有貨態；外層的 SUCCESS 只代表藍新收下了，不是貨態。
+		$status   = sanitize_text_field( (string) ( $data['Status'] ?? '' ) );
 
 		YSLogger::info(
 			'newebpay_shipping',
@@ -170,6 +202,112 @@ final class YSNewebpayShippingRequester {
 			'provider_trade_no' => $trade_no,
 			'raw'               => $data,
 		];
+	}
+
+	/**
+	 * 藍新說這個編號已經有物流單（例如先前那次建好了，回覆沒有收到）：用同一個編號查一次，是這張訂單的就接回來，照建立成功處理。
+	 * 不自動重送建單。
+	 *
+	 * @param array<string,mixed> $params   這次建單送出的欄位。
+	 * @param array<string,mixed> $response 藍新建單的回覆。
+	 * @return array<string,mixed>
+	 */
+	private function adopt( array $params, array $response, int $order_id ): array {
+		$number = (string) $params['MerchantOrderNo'];
+		$answer = $this->client->query_shipment( [ 'MerchantOrderNo' => $number, 'TimeStamp' => (string) time() ] );
+		[ $verdict, $reason ] = YSNewebpayShipmentAdoption::check( $answer, $params, YSNewebpayShipmentOrderNumber::paid( $order_id )['trade_no'], $order_id );
+		$data   = is_array( $answer['data'] ?? null ) ? $answer['data'] : [];
+		$trade  = is_scalar( $data['TradeNo'] ?? null ) ? sanitize_text_field( (string) $data['TradeNo'] ) : '';
+		$logged = [
+			'order_id'          => $order_id,
+			'merchant_order_no' => $number,
+			'trade_no'          => $trade,
+			'error_code'        => (string) ( $response['status'] ?? '' ),
+			'query_code'        => (string) ( $answer['status'] ?? '' ),
+			'query_http_status' => (int) ( $answer['http_status'] ?? 0 ),
+			'message'           => '' !== $reason ? $reason : (string) ( $response['message'] ?? '' ),
+		];
+		if ( YSNewebpayShipmentAdoption::ADOPT !== $verdict ) {
+			YSLogger::error( 'newebpay_shipping', '藍新說這個編號已經有物流單，查詢後沒有接回', $logged );
+			return ( YSNewebpayShipmentAdoption::REFUSE === $verdict ? [ 'outcome' => 'provider_failed' ] : [] ) + [
+				'success' => false,
+				'message' => sprintf( '藍新說這個編號已經有物流單。%s', $reason ),
+				'raw'     => $response,
+			];
+		}
+
+		YSLogger::info( 'newebpay_shipping', '藍新說這個編號已經有物流單，查詢後接回這張訂單', $logged );
+		if ( is_callable( [ YSOrderAdmin::class, 'log_order_event_once' ] ) ) {
+			YSOrderAdmin::log_order_event_once( $order_id, 'newebpay_shipment_adopted', 'newebpay_shipment_adopted:' . hash( 'sha256', $number . '|' . $trade . '|' . time() ), [
+				'message'  => sprintf( '藍新先前已經建立好這張物流單（藍新交易編號：%s），已接回這張訂單，沒有另外建立。', $trade )
+					. ( '0_2' === (string) ( $data['RetId'] ?? '' ) ? '物流單號已過期，請到藍新後台重新取號。' : '' ),
+				'actor'    => 'system',
+				'actor_id' => 0,
+				'meta'     => [ 'merchant_order_no' => $number, 'trade_no' => $trade ],
+			] );
+		}
+
+		return [
+			'success'           => true,
+			'label_id'          => $number,
+			'tracking_no'       => YSNewebpayShipmentOrderNumber::tracking( $data ),
+			'status'            => 'created',
+			'provider_trade_no' => $trade,
+			'raw'               => $data,
+		];
+	}
+
+	/**
+	 * 建單沒有成功。藍新明確拒絕（沒有建立）才帶 outcome＝provider_failed，Core 會放開這張訂單，店家改完資料就能重新建立；
+	 * 沒有帶的 Core 判結果不明，不自動重送。
+	 *
+	 * @param array<string,mixed> $response
+	 * @param int                 $prepaid_order_id 先付款的單的訂單 ID；貨到付款是 0。
+	 * @return array<string,mixed>
+	 */
+	private function create_failure( string $merchant_order_no, array $response, int $prepaid_order_id ): array {
+		$code = (string) ( $response['status'] ?? '' );
+		if ( 'CONFIG_ERROR' === $code ) {
+			return [
+				'success' => false,
+				'outcome' => 'provider_failed',
+				'message' => '藍新 API 設定尚未完成，沒有送出。請到藍新設定頁填寫商店代號、HashKey、HashIV。',
+			];
+		}
+
+		$certain = YSNewebpayShipmentRefusal::is_certain( $response );
+		$result  = [
+			'success' => false,
+			'message' => (string) ( $response['message'] ?? 'NewebPay shipment create failed.' ),
+			'raw'     => $response,
+		];
+		if ( 200 <= (int) ( $response['http_status'] ?? 0 ) && 300 > (int) $response['http_status'] ) {
+			// 其他的失敗（連線、HTTP 狀態）物流用戶端已經記過日誌。
+			YSLogger::error( 'newebpay_shipping', $certain ? '藍新沒有建立物流單' : '藍新建單的結果不明', [
+				'merchant_order_no' => $merchant_order_no,
+				'http_status'       => (int) $response['http_status'],
+				'error_code'        => $code,
+				'message'           => $result['message'],
+			] );
+		}
+
+		if ( '1107' === $code && $certain ) {
+			$result['message'] .= self::unpaid_next_step( $prepaid_order_id );
+		}
+
+		return $certain ? [ 'outcome' => 'provider_failed' ] + $result : $result;
+	}
+
+	/** 1107「查無金流訂單資料」：取貨不付款的物流單要對得到同一個編號的藍新付款。讀不到訂單時不加。 */
+	private static function unpaid_next_step( int $order_id ): string {
+		$by_newebpay = YSNewebpayShipmentOrderNumber::paid( $order_id )['by_newebpay'];
+		if ( null === $by_newebpay ) {
+			return '';
+		}
+
+		return $by_newebpay
+			? '。藍新還沒有這張訂單的付款，請先到藍新後台確認顧客已經付款，再按一次建立。'
+			: '。這張訂單不是用藍新付款，藍新不能建立取貨不付款的物流單，請改用其他物流方式出貨。';
 	}
 
 	/**
@@ -238,13 +376,17 @@ final class YSNewebpayShippingRequester {
 			];
 		}
 
-		$status = sanitize_text_field( (string) ( $data['RetId'] ?? $data['Status'] ?? $response['status'] ?? '' ) );
+		// 外層的 SUCCESS 只代表查到了，不是貨態。YS CART 從 data 的 LogisticsStatus 讀貨態代碼，藍新的代碼在 RetId。
+		$status = sanitize_text_field( (string) ( $data['RetId'] ?? $data['Status'] ?? '' ) );
+		if ( '' !== $status ) {
+			$data['LogisticsStatus'] = $status;
+		}
 
 		return [
 			'success'     => true,
 			'status'      => $status,
 			'status_text' => sanitize_text_field( (string) ( $data['RetString'] ?? $response['message'] ?? '' ) ),
-			'tracking_no' => sanitize_text_field( (string) ( $data['LgsNo'] ?? $data['StorePrintNo'] ?? '' ) ),
+			'tracking_no' => YSNewebpayShipmentOrderNumber::tracking( $data ),
 			'update_time' => sanitize_text_field( (string) ( $data['EventTime'] ?? current_time( 'mysql' ) ) ),
 			'data'        => $data,
 			'raw'         => $data,
@@ -305,7 +447,7 @@ final class YSNewebpayShippingRequester {
 			[
 				'LgsType'         => $this->shipping->get_lgs_type(),
 				'ShipType'        => $this->shipping->get_ship_type(),
-				'MerchantOrderNo' => wp_json_encode( $merchant_order_nos ),
+				'MerchantOrderNo' => $merchant_order_nos,
 				'TimeStamp'       => (string) time(),
 			]
 		);
@@ -327,14 +469,19 @@ final class YSNewebpayShippingRequester {
 	 * @return array<string,mixed>
 	 */
 	public function modify_order( string $label_id, array $data ): array {
+		$name_refusal = YSNewebpayRecipientName::refusal( (string) ( $data['receiver_name'] ?? '' ) );
+		if ( '' !== $name_refusal ) {
+			return [ 'success' => false, 'message' => $name_refusal, 'data' => null, 'raw' => null ];
+		}
+
 		$response = $this->client->modify_shipment(
 			[
 				'MerchantOrderNo' => sanitize_text_field( $label_id ),
 				'LgsType'         => $this->shipping->get_lgs_type(),
 				'ShipType'        => $this->shipping->get_ship_type(),
-				'UserName'        => mb_substr( sanitize_text_field( (string) ( $data['receiver_name'] ?? '' ) ), 0, 20 ),
+				'UserName'        => YSNewebpayRecipientName::clean( (string) ( $data['receiver_name'] ?? '' ) ),
 				'UserTel'         => preg_replace( '/[^0-9]/', '', (string) ( $data['receiver_phone'] ?? '' ) ),
-				'UserEmail'       => sanitize_email( (string) ( $data['receiver_email'] ?? '' ) ),
+				'UserEmail'       => $this->resolve_email( $data ),
 				'StoreID'         => sanitize_text_field( (string) ( $data['receiver_store_id'] ?? '' ) ),
 				'TimeStamp'       => (string) time(),
 			]
@@ -368,7 +515,7 @@ final class YSNewebpayShippingRequester {
 
 		$response = $this->client->get_shipment_no(
 			[
-				'MerchantOrderNo' => wp_json_encode( $merchant_order_nos ),
+				'MerchantOrderNo' => $merchant_order_nos,
 				'TimeStamp'       => (string) time(),
 			]
 		);
@@ -401,12 +548,18 @@ final class YSNewebpayShippingRequester {
 	}
 
 	/**
+	 * 取貨人電子信箱（UserEmail，手冊第 16 頁：必填）。送訂單上顧客的信箱；沒有、格式不對或太長時送店家的，不截短。
+	 *
 	 * @param array<string,mixed> $order_data
 	 */
 	private function resolve_email( array $order_data ): string {
-		$email = sanitize_email( (string) ( $order_data['receiver_email'] ?? $order_data['email'] ?? '' ) );
-		if ( is_email( $email ) ) {
-			return $email;
+		$order_id = (int) ( $order_data['order_id'] ?? 0 );
+		$order    = $order_id > 0 && class_exists( YSOrder::class ) ? YSOrder::find( $order_id ) : null;
+		foreach ( [ $order->billing_email ?? '', $order->customer_email ?? '', $order_data['receiver_email'] ?? '', $order_data['email'] ?? '' ] as $value ) {
+			$email = is_string( $value ) ? sanitize_email( $value ) : '';
+			if ( is_email( $email ) && strlen( $email ) <= self::MAX_EMAIL_LENGTH ) {
+				return $email;
+			}
 		}
 
 		return sanitize_email( (string) get_option( 'admin_email', '' ) );
@@ -482,10 +635,7 @@ final class YSNewebpayShippingRequester {
 		}
 
 		$order = YSOrder::find( $order_id );
-		if ( ! $order ) {
-			return false;
-		}
 
-		return in_array( (string) ( $order->payment_method ?? $order->gateway_id ?? '' ), [ 'ys_ec_cod', 'cod' ], true );
+		return is_object( $order ) && YSNewebpayShipmentOrderNumber::is_cod( $order );
 	}
 }

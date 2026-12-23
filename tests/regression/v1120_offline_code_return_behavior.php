@@ -137,6 +137,12 @@ $t5_url  = $return( $post( $issued( $number( 813 ), 'BARCODE', '2612221800000081
 $t5_info = $info_of( 813 );
 $check( $thankyou( 813 ) === $t5_url && 'offline_payment' === O::$rows[813]['status'] && $unpaid( 813 ) && '151225C71|1412200000000001|122515000001000' === ( $t5_info['pay_no'] ?? null ) && '2026-12-25 23:59:59' === ( $t5_info['expire_date'] ?? null ),
 	'T5 a barcode comes back: the three segments and the deadline are shown', [ $t5_url, $t5_info, $facts( 813 ) ] );
+$notes_of = static fn ( int $id ): array => array_column( (array) ( p_detail_of( $id )['notes'] ?? [] ), 'note' );
+$t5_notes = $notes_of( 813 );
+$notify( $post( $paid_at_bank( $number( 813 ), 'BARCODE', '26122218000000813', [ 'Barcode_1' => '151225C71', 'Barcode_2' => '1412200000000001', 'Barcode_3' => '122515000001000' ] ) ) );
+$t5_paid = array_values( array_diff( $notes_of( 813 ), $t5_notes ) );
+$check( [ '取號成功 — 方式: 藍新超商條碼' ] === $t5_notes && 'processing' === O::$rows[813]['status'] && 1 === count( $t5_paid ) && str_starts_with( $t5_paid[0], '付款成功 — 方式: 藍新超商條碼, 交易編號: ' )
+	&& [ '取號成功 — 方式: 超商代碼' ] === $notes_of( 812 ), 'T5b the order log calls a barcode a barcode, when it is issued and when it is paid; a CVS code keeps its name', [ $t5_notes, $t5_paid, $notes_of( 812 ) ] );
 // 只看內容，不看從哪個網址送來。
 $seed( 814, 'ys_ec_newebpay_atm' );
 $t6 = $notify( $post( $issued( $number( 814 ), 'VACC', '26122218000000814', $atm ) ) );
@@ -214,6 +220,7 @@ $k2_row    = O::$rows[821];
 $k2_url    = $return( $k1_post );
 $check( 200 === $k2_notify && 'processing' === $k2_row['status'] && null !== $k2_row['paid_at'] && $k2_row === O::$rows[821] && $thankyou( 821 ) === $k2_url,
 	'K2 the notify payment completes the order; a late code notice afterwards changes nothing', [ $k2_notify, $k2_url, $facts( 821 ) ] );
+$check( '9103522175887271' === ( json_decode( (string) $k2_row['payment_detail'], true )['pay_no'] ?? null ), 'K2b the account the customer paid to stays on the order; the last five digits of the payer account do not replace it', json_decode( (string) $k2_row['payment_detail'], true )['pay_no'] ?? null );
 $k3_again = $notify( $post( $paid_at_bank( $number( 821 ), 'VACC', '26122218000000821', [ 'PayBankCode' => '012', 'PayerAccount5Code' => '12345' ] ) ) );
 $check( 200 === $k3_again && $k2_row === O::$rows[821] && 2 === $moves( 821 ), 'K3 the payment notice sent twice is recorded once', $facts( 821 ) );
 foreach ( [ 822 => 'cancelled', 823 => 'timeout' ] as $id => $status ) {
@@ -228,6 +235,19 @@ $seed( 824, 'ys_ec_newebpay_credit', [], [ 'ys_payment_attempt_history' => [ [ '
 $k5_row = O::$rows[824];
 $k5_url = $return( $post( $issued( $old_no( 824 ), 'VACC', '26122218000000824', $atm ) ) );
 $check( $k5_row === O::$rows[824] && 0 === $moves( 824 ) && $thankyou( 824 ) === $k5_url && [] === $info_of( 824 ), 'K5 a code issued for an earlier attempt writes no payment data and does not pull the order back to waiting', [ $k5_url, $facts( 824 ) ] );
+// 舊版（1.1.0 以前）先寫標記、後入帳：標記裡的付款時間讀得懂，才算這筆已經收過款；全零不算，之後真的付款要入帳。
+foreach ( [ '2026-12-23 09:15:00' => 'idempotent_noop', '0000-00-00 00:00:00' => 'mark_paid' ] as $marked_time => $expected ) {
+	$trade = '26122218000000829';
+	$seed( 829, 'ys_ec_newebpay_atm', [ 'status' => 'offline_payment', 'gateway_trade_no' => $trade ], [
+		'trade_no' => $trade, 'gateway_trade_no' => $trade, 'payment_type' => 'atm', 'newebpay_payment_type' => 'VACC',
+		'_ys_newebpay_trade_no' => $trade, '_ys_newebpay_last_action' => 'SUCCESS|SUCCESS|' . $trade . '|' . $marked_time,
+	] );
+	$marked          = p_detail_of( 829 );
+	$marked['notes'] = [ [ 'type' => 'success', 'note' => sprintf( '付款成功 — 方式: %s, 交易編號: %s', \YangSheep\Ecommerce\DTOs\YSPaymentDetailDTO::from_legacy_array( $marked, 'ys_ec_newebpay_atm' )->get_payment_label(), $trade ), 'time' => p_site( $now ) ] ];
+	O::$rows[829]['payment_detail'] = json_encode( $marked );
+	$k12 = H::handle( 829, $paid_at_bank( $number( 829 ), 'VACC', $trade ) );
+	$check( $expected === $k12['action'] && true === $k12['ack'] && ( 'mark_paid' === $expected ? 'processing' : 'offline_payment' ) === O::$rows[829]['status'], "K12 a marker left by an old version with the pay time {$marked_time}: {$expected}", [ $k12, $facts( 829 ) ] );
+}
 // 取號後按上一頁重送付款表單：藍新用同一個商店訂單編號回失敗。
 $again = static fn ( string $order_no, string $code, string $message ): array => [ 'Status' => $code, 'Message' => $message, 'Result' => [ 'MerchantID' => NW_MID, 'MerchantOrderNo' => $order_no, 'Amt' => 1000 ] ];
 $seed( 825, 'ys_ec_newebpay_atm' );
@@ -341,6 +361,12 @@ if ( ! class_exists( Barcode::class ) ) {
 	$_GET = [ 'order' => '841' ];
 	$thanks = '<dl><div><dt>繳費代碼</dt><dd><code>151225C71|1412200000000001|122515000001000</code></dd></div></dl><p>後面</p>';
 	$check( 3 === substr_count( Barcode::append_to_shortcode( $thanks, 'ys_ec_thankyou' ), '<svg' ) && str_ends_with( Barcode::append_to_shortcode( $thanks, 'ys_ec_thankyou' ), '<p>後面</p>' ), 'B2 the thank-you page gets the same barcodes', Barcode::append_to_shortcode( $thanks, 'ys_ec_thankyou' ) );
+	// YS CART 3.0.6 起整組代碼放在不顯示的 <template>，頁面已有到櫃檯掃條碼的說明；更早的版本說明由外掛補。
+	$explains  = '超商條碼請在櫃檯繳費';
+	$new_page  = '<dl><div><dt>第一段條碼</dt><dd><code>151225C71</code></dd></div><template>151225C71|1412200000000001|122515000001000</template></dl><p>到便利商店櫃檯請店員依序掃描</p>';
+	$new_shown = Barcode::append_to_shortcode( $new_page, 'ys_ec_thankyou' );
+	$check( 3 === substr_count( $new_shown, '<svg' ) && ! str_contains( $new_shown, $explains ) && 1 === substr_count( Barcode::append_to_shortcode( $thanks, 'ys_ec_thankyou' ), $explains ),
+		'B6 the instruction is written once: by YS CART where it already explains the barcodes, by the plugin elsewhere', $new_shown );
 	$untouched = [
 		'another shortcode'  => $thanks === Barcode::append_to_shortcode( $thanks, 'ys_ec_cart' ),
 		'no codes shown'     => '<p>請重新登入</p>' === Barcode::append_to_shortcode( '<p>請重新登入</p>', 'ys_ec_thankyou' ),
@@ -354,7 +380,7 @@ if ( ! class_exists( Barcode::class ) ) {
 	$untouched['another gateway'] = $thanks === Barcode::append_to_shortcode( $thanks, 'ys_ec_thankyou' );
 	$_GET                         = [];
 	$check( ! in_array( false, $untouched, true ), 'B3 nothing is added where these codes are not already shown for a newebpay barcode order', $untouched );
-	$check( '' === Barcode::render( [ '151225C71', '<script>', '122515000001000' ] ) && '' === Barcode::svg( 'abc' ) && '' === Barcode::svg( '' ) && '*A-Z .$/+%0*' === $scan( Barcode::svg( 'A-Z .$/+%0' ) ),
+	$check( '' === Barcode::render( [ '151225C71', '<script>', '122515000001000' ], true ) && '' === Barcode::svg( 'abc' ) && '' === Barcode::svg( '' ) && '*A-Z .$/+%0*' === $scan( Barcode::svg( 'A-Z .$/+%0' ) ),
 		'B4 characters Code 39 cannot carry draw nothing; every punctuation mark it has scans back', $scan( Barcode::svg( 'A-Z .$/+%0' ) ) );
 }
 $boot = (string) file_get_contents( $plugin . '/src/Plugin.php' );

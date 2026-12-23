@@ -1,0 +1,120 @@
+{
+	"note": "照藍新提供的物流範例程式的做法，用 PHP 以外的程式算出的對照值。金鑰是測試用的假值。",
+	"key": "12345678901234567890123456789012",
+	"iv": "1234567890123456",
+	"uid": "MS12345678",
+	"apis": {
+		"storeMap": {
+			"form": {
+				"LgsType": "C2C",
+				"ShipType": "1",
+				"MerchantOrderNo": "YSMAP0123456789abcdef0123",
+				"Version": "1.0",
+				"TimeStamp": "1700000000",
+				"RespondType": "JSON",
+				"UID_": "MS12345678",
+				"ReturnURL": "https://shop.example/wp-json/ys-ecommerce/v1/newebpay/store-callback",
+				"ExtraData": "0123456789abcdef0123"
+			},
+			"json": "{\"LgsType\":\"C2C\",\"ShipType\":\"1\",\"MerchantOrderNo\":\"YSMAP0123456789abcdef0123\",\"Version\":\"1.0\",\"TimeStamp\":\"1700000000\",\"RespondType\":\"JSON\",\"UID_\":\"MS12345678\",\"ReturnURL\":\"https:\\/\\/shop.example\\/wp-json\\/ys-ecommerce\\/v1\\/newebpay\\/store-callback\",\"ExtraData\":\"0123456789abcdef0123\"}",
+			"encrypt": "e033d3c7cd24a5200a4c014f5beb4e55b3509581d619d452b33fb62f2be2aafaeffb3ca303ae9d38ef3e3adc746dd606b45be4ea43829d9fe6b4b28cd57119877a49e7152ae8cc16cc04237e972a704e5cbfc4badc052ccfa0e20c64aac065f5f4fb9487fcab02cb9ff89ddd6a9b319044b1aa560eae7dde8035c13e613b11a1ad144b45e329d0359789b330c05746404e2a9a09f7199403d3d81257e7da4554c935e96ddbf569a42f2629e16d07eec3e060af7863df916e1939cf53abedf9d4fa5ac85a85dd482a00a15759b454c7ece1ac376d6739f1b718b626115180aabd3b18bb899a27dbcfde51726b1ed7f997915767c03ed26f895fa1b75899135bb4c365dc02e67a30c6a6a23cad9e9907f0d0157300712cbf2646be70338de0855a",
+			"hash": "4F7CE990551858A4B7B11923CB5BD3E3FACF19177355CAE62BACB5957B8EDB8C"
+		},
+		"createShipment": {
+			"form": {
+				"LgsType": "C2C",
+				"TradeType": "3",
+				"ShipType": "1",
+				"MerchantOrderNo": "YSL0123456789ABCDEF0",
+				"Amt": "1250",
+				"Version": "1.0",
+				"TimeStamp": "1700000000",
+				"RespondType": "JSON",
+				"UID_": "MS12345678",
+				"NotifyURL": "https://shop.example/wp-json/ys-ecommerce/v1/newebpay/shipping-notify",
+				"ItemDesc": "蛋糕／草莓 6入/盒 \"大\"",
+				"UserName": "王小明",
+				"UserTel": "0912345678",
+				"UserEmail": "",
+				"StoreID": "123456"
+			},
+			"json": "{\"LgsType\":\"C2C\",\"TradeType\":\"3\",\"ShipType\":\"1\",\"MerchantOrderNo\":\"YSL0123456789ABCDEF0\",\"Amt\":\"1250\",\"Version\":\"1.0\",\"TimeStamp\":\"1700000000\",\"RespondType\":\"JSON\",\"UID_\":\"MS12345678\",\"NotifyURL\":\"https:\\/\\/shop.example\\/wp-json\\/ys-ecommerce\\/v1\\/newebpay\\/shipping-notify\",\"ItemDesc\":\"\\u86cb\\u7cd5\\uff0f\\u8349\\u8393 6\\u5165\\/\\u76d2 \\\"\\u5927\\\"\",\"UserName\":\"\\u738b\\u5c0f\\u660e\",\"UserTel\":\"0912345678\",\"UserEmail\":\"\",\"StoreID\":\"123456\"}",
+			"encrypt": "e033d3c7cd24a5200a4c014f5beb4e556d71ea14ab21602abf46a05a43b2f7fdf8436926873a66fb417b4a3bdf71cbac5085d212a83124e6c925de2382bb3f4e649ef31d438d20a6fe65287f86585d58ac8c72b937cac9d75e5e04c170edf307c46e540384dd3c180ac986259c070e0306307d8b3de5c0e0c53aab3f0fb0e08609bc8ac8f2b8fbb14dd3800a97f216ff25d58ec13f745fcc386f7892c8bf46bb8d019db939e9d4afd76506f88c8b7db2348284e05b9800781fb447e582440ba2b98e93c9422c8a875203178109b91b684683de10e5bf68865e8b33213e458c0d19301a20c00ad65a468f49997d54feec30704b867a0ca95edd20254184647b4fb72a61fffc792153b53d65076daf138dcdce7979bb76451d83f69574578a4a1d28395374880cad1612825b6c7b6a9402c53313baf5efb20bddb2be5cfd23c00f949313960f525491aa4f18b0a96827efd36c9362acd40cd9eb6bea6cbc492bb2b525fed2c234215a2523d0668eb0e4095c184a2aacadb4ff94fcbd9be73d06ef4584d6dafcdc75c33cde6d39dd5199381f734ec9408069141505935953c2f1d6839626cf9afc9ed5ca34b9aa9b58e696572dfb6eeca4c05045b460de59dc14e6",
+			"hash": "E0924EFCE6F30C4527EFEC34FB8A68CAF6E231662C5EDE87A45578290437F683"
+		},
+		"getShipmentNo": {
+			"form": {
+				"MerchantOrderNo": [
+					"YSL0123456789ABCDEF0",
+					"YSL60T1700000000"
+				],
+				"Version": "1.0",
+				"TimeStamp": "1700000000",
+				"RespondType": "JSON",
+				"UID_": "MS12345678"
+			},
+			"json": "{\"MerchantOrderNo\":[\"YSL0123456789ABCDEF0\",\"YSL60T1700000000\"],\"Version\":\"1.0\",\"TimeStamp\":\"1700000000\",\"RespondType\":\"JSON\",\"UID_\":\"MS12345678\"}",
+			"encrypt": "abbada7b363efc803a978e06322394713447791567d071cfeda58f82924d7cdf5136af9f3b93ba742a07934b5581390a15bd14be289bd27bcd075875bb06937f64ef98573383733f4c76a5bd9be05169e63dc486cb8b3edc4c2cb40b69260ace528241812961376dbcc0ea478551a6bf86822e34c5f03b337a77fb725f46e3850116db24c50d3a28a2c8b79db0648ced4b1d8f2ccbee4fa46f56cb89508adb5a",
+			"hash": "A6C7E6BFCB96BDDFE400BB888775AD938F09AD116C80A6201ABF505E8A7BC2CA"
+		},
+		"printLabel": {
+			"form": {
+				"LgsType": "C2C",
+				"ShipType": "1",
+				"MerchantOrderNo": [
+					"YSL0123456789ABCDEF0",
+					"YSL60T1700000000"
+				],
+				"Version": "1.0",
+				"TimeStamp": "1700000000",
+				"RespondType": "JSON",
+				"UID_": "MS12345678"
+			},
+			"json": "{\"LgsType\":\"C2C\",\"ShipType\":\"1\",\"MerchantOrderNo\":[\"YSL0123456789ABCDEF0\",\"YSL60T1700000000\"],\"Version\":\"1.0\",\"TimeStamp\":\"1700000000\",\"RespondType\":\"JSON\",\"UID_\":\"MS12345678\"}",
+			"encrypt": "e033d3c7cd24a5200a4c014f5beb4e55b3509581d619d452b33fb62f2be2aafaeffb3ca303ae9d38ef3e3adc746dd60615bfb17a4c34f442b147a7c8ea5a0cb7a082c04ef2d464e380347e1cd6d0027f853d9042fb578b992f99b29e66abd606351d8f7db51a13d11a078ead25eaa2148d70a38a21c3d92b72b4296d506d6139621f89239688beec1038e899ada0c9c28c807801e0259b0d4441ea9976db982c637f192cd6adcc7ec9a50d95ee2996923db1e681f94f25a683579fdf4f145de1",
+			"hash": "3D13C9769654BF8E1827BA49EA99FEDCEC46A670FC623F89595D70E8333332FB"
+		},
+		"queryShipment": {
+			"form": {
+				"MerchantOrderNo": "YSL0123456789ABCDEF0",
+				"Version": "1.0",
+				"TimeStamp": "1700000000",
+				"RespondType": "JSON",
+				"UID_": "MS12345678"
+			},
+			"json": "{\"MerchantOrderNo\":\"YSL0123456789ABCDEF0\",\"Version\":\"1.0\",\"TimeStamp\":\"1700000000\",\"RespondType\":\"JSON\",\"UID_\":\"MS12345678\"}",
+			"encrypt": "abbada7b363efc803a978e063223947144b348289f6712e9293fa6bec6ca54c187e5e827b7a65ef60dd89d38ab59ae0896a4b608528076971b4f76720fa806e65d0016d30ba2d64b43158572790ba26132e7def5a53a6d0f932e677391c41917ca6ae3b919a56adc504069be563986d12a0d67671b222dec2acbc7311072021a",
+			"hash": "92ED434ECBC85575BB192558326609C1DEF37815A0EA21CEF8C0348E4EA5169D"
+		},
+		"modifyShipment": {
+			"form": {
+				"UID_": "MS12345678",
+				"MerchantOrderNo": "YSL0123456789ABCDEF0",
+				"LgsType": "C2C",
+				"ShipType": "1",
+				"UserName": "王小明",
+				"UserTel": "0912345678",
+				"UserEmail": "buyer@mail.example",
+				"StoreID": "",
+				"Version": "1.0",
+				"TimeStamp": "1700000000",
+				"RespondType": "JSON"
+			},
+			"json": "{\"UID_\":\"MS12345678\",\"MerchantOrderNo\":\"YSL0123456789ABCDEF0\",\"LgsType\":\"C2C\",\"ShipType\":\"1\",\"UserName\":\"\\u738b\\u5c0f\\u660e\",\"UserTel\":\"0912345678\",\"UserEmail\":\"buyer@mail.example\",\"StoreID\":\"\",\"Version\":\"1.0\",\"TimeStamp\":\"1700000000\",\"RespondType\":\"JSON\"}",
+			"encrypt": "076557c49d566f3b5cb7ef1c0707d041e852c2571fc1860c4fbb13906458fda9a8a679fde2cecb0837b117107731630f50ede00da2061510bfae08efc03392bf843d3c522eb644edef166f4597f52648aa2e733a266a37de1c9803715b3e3e4eeb271b2a4e9708253ada7ce33a25acdb80860b1bf5a4c437a4f56a731ef7cf579b4888eedea29c59f50cdf58decf6886de2ebaa64a2aca41bd65c441bc211dafc6d9ec5ef1e6a42a7fdd25aed16641c7044446701d318aba68c24742b4c9b86ed0359c1b4c9b8cb95878f179f128575a52a8223d83e440b8190bd64d28375b81bca34b97f5472c265f0d836c0464564f05032f589507a8f1ba1437f8574909230341443b7db337231217ad51667fe291",
+			"hash": "073B97F22ED5B6642575F3CBB90B473B3E0015E958EF780F1484D01E4DFAF003"
+		},
+		"trace": {
+			"form": {
+				"MerchantOrderNo": "YSL0123456789ABCDEF0",
+				"Version": "1.0",
+				"TimeStamp": "1700000000",
+				"RespondType": "JSON",
+				"UID_": "MS12345678"
+			},
+			"json": "{\"MerchantOrderNo\":\"YSL0123456789ABCDEF0\",\"Version\":\"1.0\",\"TimeStamp\":\"1700000000\",\"RespondType\":\"JSON\",\"UID_\":\"MS12345678\"}",
+			"encrypt": "abbada7b363efc803a978e063223947144b348289f6712e9293fa6bec6ca54c187e5e827b7a65ef60dd89d38ab59ae0896a4b608528076971b4f76720fa806e65d0016d30ba2d64b43158572790ba26132e7def5a53a6d0f932e677391c41917ca6ae3b919a56adc504069be563986d12a0d67671b222dec2acbc7311072021a",
+			"hash": "92ED434ECBC85575BB192558326609C1DEF37815A0EA21CEF8C0348E4EA5169D"
+		}
+	}
+}

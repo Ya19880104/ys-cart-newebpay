@@ -8,6 +8,7 @@ use YangSheep\Ecommerce\Api\Storefront\YSRestResponder;
 use YangSheep\Ecommerce\Gateways\YSGatewayRegistry;
 use YangSheep\Ecommerce\Security\YSInboundPermission;
 use YangSheep\Ecommerce\Shipping\YSShippingRegistry;
+use YangSheep\YSCartNewebpay\Admin\YSNewebpayOrderShipmentHint;
 use YangSheep\YSCartNewebpay\Analytics\YSNewebpayOrderSourceReturnHosts;
 use YangSheep\YSCartNewebpay\Api\Admin\YSNewebpayTestConnectionController;
 use YangSheep\YSCartNewebpay\Api\YSNewebpayCallbackController;
@@ -20,12 +21,16 @@ use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayBarcodeGateway;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayCreditGateway;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayCvsGateway;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayInstallmentGateway;
+use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayLatePaid;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayLinePayGateway;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayPaymentAttempt;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayPaymentReconciler;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpaySettings;
 use YangSheep\YSCartNewebpay\Logistics\Newebpay\YSNewebpayLogisticsClient;
 use YangSheep\YSCartNewebpay\Services\Shipping\Adapters\YSNewebpayAdapter;
+use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayCheckoutPairing;
+use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayShipmentOrderNumber;
+use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayShipmentRefusal;
 use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayShipping;
 use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayShipping711B2C;
 use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayShipping711C2C;
@@ -33,6 +38,7 @@ use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayShippingFamilyC2C;
 use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayShippingHilifeC2C;
 use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayShippingOkC2C;
 use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayShippingRequester;
+use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayStoreMapCheck;
 use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayStoreSelector;
 
 defined( 'ABSPATH' ) || exit;
@@ -74,8 +80,23 @@ final class Plugin {
 		add_filter( 'ys_ec_shipping_requester', [ $this, 'register_shipping_requester' ], 10, 2 );
 		add_filter( 'ys_ec_shipping_carrier_adapter', [ $this, 'register_carrier_adapter' ], 10, 2 );
 		add_filter( 'ys_ec_shipping_provider_labels', [ $this, 'register_shipping_provider_label' ] );
+		// 先付款的藍新超商取貨，物流單要送付款時的編號（YS CART 3.0.2.1.6 起有這個掛點）。
+		add_filter( 'ys_ec_shipping_merchant_trade_no', [ YSNewebpayShipmentOrderNumber::class, 'for_core' ], 99, 4 );
+		// 選了藍新超商取貨，結帳只列配得上的付款方式（YS CART 3.0.6 起才有運送方式這個參數，之前的照舊）。
+		add_filter( 'ys_ec_available_payment_gateways', [ YSNewebpayCheckoutPairing::class, 'payments' ], 10, 2 );
+		add_filter( 'ys_ec_available_shipping_methods', [ YSNewebpayCheckoutPairing::class, 'shippings' ], 10, 3 );
+		add_filter( 'ys_ec_validate_store_selection', [ YSNewebpayCheckoutPairing::class, 'zero_payment' ], 10, 5 );
+		add_filter( 'ys_ec_shipping_method_setup_note', [ YSNewebpayCheckoutPairing::class, 'setup_note' ], 10, 2 );
+		// 藍新拒絕建立物流單：訂單頁寫出原因；升級前就停住的訂單放開一次，讓店家改完收件人重新建立。
+		add_action( 'ys_ec_admin_order_detail_sidebar_before_timeline', [ YSNewebpayOrderShipmentHint::class, 'enqueue' ] );
+		add_filter( 'ys_ec_shipment_failure_reason', [ YSNewebpayOrderShipmentHint::class, 'failure_reason' ], 10, 3 );
+		add_action( 'admin_init', [ YSNewebpayShipmentRefusal::class, 'release_recorded' ] );
 		// 重付時把上一次藍新付款嘗試的鍵歸檔進 Core 的付款嘗試歷史（只在前一次是藍新時貢獻）。
 		add_filter( 'ys_ec_repay_attempt_history_keys', [ YSNewebpayPaymentAttempt::class, 'contribute_history_keys' ], 10, 4 );
+		// 顧客到付款頁沒付就離開，過 YS CART 的等候時間可以重新付款；沒有入帳的付款留 YS CART 讀得到的紀錄（YSNewebpayLatePaid）。
+		add_filter( 'ys_ec_redirect_late_success_recorded', [ YSNewebpayLatePaid::class, 'declare_recorded' ], 10, 3 );
+		add_filter( 'ys_ec_payment_late_success_keys', [ YSNewebpayLatePaid::class, 'contribute_key' ] );
+		add_action( 'ys_ec_order_paid', [ YSNewebpayLatePaid::class, 'on_order_paid' ], 10, 1 );
 	}
 
 	/**
@@ -101,10 +122,20 @@ final class Plugin {
 		return $manifest;
 	}
 
+	/**
+	 * 供應商的付款開著，每一種付款方式都登記：單獨關掉的在 YS CART「金流設置」還有那一列，按得回來。
+	 * 結帳與重新付款的清單由 YS CART 看每一種方式自己的開關，關掉的不會列；直接送出時閘道也會擋（process_payment()）。
+	 *
+	 * 供應商關掉之後，已付款的藍新單仍要能線上退款，而 YS CART 退款時要找得到閘道；所以憑證還在、能線上退款的照樣登記。
+	 * 不能線上退款的（ATM、超商代碼、超商條碼）登記了也沒有用處，不登記。
+	 */
 	public function register_gateways(): void {
-		if ( ! class_exists( YSGatewayRegistry::class ) || ! $this->is_payment_enabled() ) {
+		if ( ! class_exists( YSGatewayRegistry::class ) ) {
 			return;
 		}
+
+		$open       = $this->is_payment_enabled();
+		$configured = ( new \YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayClient() )->is_configured();
 
 		$gateways = [
 			'ys_ec_newebpay_credit'      => YSNewebpayCreditGateway::class,
@@ -116,9 +147,10 @@ final class Plugin {
 			'ys_ec_newebpay_applepay'    => YSNewebpayApplePayGateway::class,
 		];
 
-		foreach ( $gateways as $method_id => $gateway_class ) {
-			if ( $this->is_method_enabled( 'payment', $method_id ) ) {
-				YSGatewayRegistry::register( new $gateway_class() );
+		foreach ( $gateways as $gateway_class ) {
+			$gateway = new $gateway_class();
+			if ( $open || ( $configured && $gateway->supports_gateway_refund() ) ) {
+				YSGatewayRegistry::register( $gateway );
 			}
 		}
 	}
@@ -245,12 +277,15 @@ final class Plugin {
 			return YSRestResponder::error( 'shipping_method_disabled', '藍新物流方式尚未啟用。' );
 		}
 
-		$result = YSNewebpayStoreSelector::build_map_form_data( $shipping_id, $cart_scope, $return_url );
+		$refusal = YSNewebpayStoreMapCheck::refusal( $shipping_id );
+		$result  = '' === $refusal ? YSNewebpayStoreSelector::build_map_form_data( $shipping_id, $cart_scope, $return_url ) : false;
 		if ( $result ) {
 			return YSRestResponder::success( 'map_url_ready', '', $result );
 		}
 
-		return YSRestResponder::error( 'map_url_failed', '藍新物流 API 設定尚未完成。' );
+		// 原因已寫進日誌與設定頁；顧客看到的是下一步。店家在訂單頁更換門市（context 是 admin）時直接看原因。
+		$for_store = '' !== $refusal && 'admin' === ( $params['context'] ?? '' ) && current_user_can( 'manage_options' );
+		return YSRestResponder::error( 'map_url_failed', $for_store ? $refusal : __( '目前無法開啟門市地圖，請改用其他送貨方式，或稍後再試。', 'ys-cart-newebpay' ) );
 	}
 
 	private static function sanitize_cart_scope( string $scope ): string {

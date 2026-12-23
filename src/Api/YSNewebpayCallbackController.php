@@ -148,6 +148,12 @@ final class YSNewebpayCallbackController {
 			return self::json_error( 'Body too large.', 413 );
 		}
 
+		// 取貨不付款的物流單，藍新記的通知網址是付款時給的這一個；收到的是物流通知（EncryptData_）就交給物流處理，驗章也由它做。
+		$params = $request->get_params();
+		if ( ! isset( $params['TradeInfo'] ) && isset( $params['EncryptData_'] ) ) {
+			return YSNewebpayShippingNotifyController::handle_notify( $request );
+		}
+
 		$client = new YSNewebpayClient();
 		if ( ! $client->is_configured() ) {
 			return YSNewebpayInboundPolicy::report( $request, 'newebpay_notify', self::NOTIFY_RATE, null, self::notify_legacy_limit( ... ) )
@@ -156,7 +162,6 @@ final class YSNewebpayCallbackController {
 
 		$signature_verified = false;
 		$reason             = '';
-		$params             = $request->get_params();
 		$decoded            = $client->verify_and_decode_callback( $params, $signature_verified, $reason );
 		$rate_error = YSNewebpayInboundPolicy::report( $request, 'newebpay_notify', self::NOTIFY_RATE, $signature_verified, self::notify_legacy_limit( ... ) );
 		if ( null !== $rate_error ) {

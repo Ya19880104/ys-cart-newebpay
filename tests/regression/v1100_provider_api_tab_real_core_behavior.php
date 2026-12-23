@@ -4,7 +4,8 @@
  * 核心回失敗，或舊核心（set_provider_enabled 回 void）讀回不符時，不寫測試模式、商店代號與金鑰，轉址 saved=0。
  * 1.1.0 ADD3（DEV 第 17 步）：存檔後藍新是關閉的（YS CART 不再註冊藍新設定頁），改導到供應商管理頁
  * （照 YS CART 供應商切換帶 ys_ec_provider_updated=1，另帶 ys_ec_newebpay_disabled=1），由外掛在那頁印「已儲存」；
- * 其餘情況照舊導回藍新設定頁並帶 tab、saved。scenario notice 驗那則通知只在該頁、帶參數、有 manage_options 時印。
+ * 其餘情況照舊導回藍新設定頁並帶 tab、saved。scenario notice 驗那則通知只在該頁、帶參數、有 manage_options 時印；
+ * 供應商已經開著（在那一頁再打開藍新、網址還帶著參數）不印。
  * 只換掉設定列、$wpdb 與 WP 函式；Core 生命週期類別、藍新 manifest 與設定類別都用匯出原檔。
  *
  * Run: php -n tests/regression/v1100_provider_api_tab_real_core_behavior.php --core-root <core archive>
@@ -221,8 +222,12 @@ namespace {
 				'array_page'        => [ [ 'page' => [ 'ys-ec-providers' ], 'ys_ec_newebpay_disabled' => '1' ], false, 0 ],
 				'array_flag'        => [ [ 'page' => 'ys-ec-providers', 'ys_ec_newebpay_disabled' => [ '1' ] ], false, 0 ],
 				'no_capability'     => [ [ 'page' => 'ys-ec-providers', 'ys_ec_newebpay_disabled' => '1' ], true, 0 ],
+				'reopened'          => [ [ 'page' => 'ys-ec-providers', 'ys_ec_newebpay_disabled' => '1' ], false, 0 ],
+				'closed_again'      => [ [ 'page' => 'ys-ec-providers', 'ys_ec_newebpay_disabled' => '1' ], false, 1 ],
 			];
 			foreach ( $variants as $name => [ $get, $no_cap, $expected ] ) {
+				YSEcommerce::$rows[ PROVIDER_KEY ] = 'reopened' === $name ? '1' : '0';
+				YSEcommerce::$cache = [];
 				$_GET = $get;
 				$GLOBALS['newebpay_api_tab_no_cap'] = $no_cap;
 				YSAdminNoticePartial::$rendered = [];
@@ -433,7 +438,7 @@ namespace {
 	fclose( $pipes[2] );
 	$rc     = proc_close( $process );
 	$actual = json_decode( $stdout, true );
-	$names  = [ 'hooked', 'providers_flag', 'providers_no_flag', 'other_page_flag', 'array_page', 'array_flag', 'no_capability' ];
+	$names  = [ 'hooked', 'providers_flag', 'providers_no_flag', 'other_page_flag', 'array_page', 'array_flag', 'no_capability', 'reopened', 'closed_again' ];
 	if ( 0 === $rc && '' === $stderr && is_array( $actual ) && array_key_exists( 'error', $actual ) && null === $actual['error']
 		&& array_fill_keys( $names, true ) === ( $actual['notice'] ?? null ) ) {
 		++$pass;

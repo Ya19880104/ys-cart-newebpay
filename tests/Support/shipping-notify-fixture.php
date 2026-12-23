@@ -3,7 +3,7 @@
  * 藍新物流通知離線夾具。
  *
  * 移植自 fix/ship-cancel-terminal-guard-1122（3e6cb47）的 tests/Support/shipping-notify-fixture.php，改成本分支的物流單身分（D4）：
- * 找物流單用 merchant_trade_no（新號）或舊外掛號 YSL{訂單ID}T{秒} 的 provider_trade_no，各取最多兩列判撞號；
+ * 找物流單用 merchant_trade_no（新號，1.1.3 起讀 20 列，之前兩列）或舊外掛號 YSL{訂單ID}T{秒} 的 provider_trade_no（兩列）；
  * 不支援依訂單付款欄或追蹤碼找訂單（D4 不退回，查到這種 SQL 直接丟例外）。
  *
  * 三種模式（--mode）：
@@ -170,7 +170,8 @@ namespace {
 		public string $prefix = 'wp_';
 		public string $last_error = '';
 
-		private const BY_MERCHANT = 'SELECT * FROM wp_ys_ec_shipping_labels WHERE merchant_trade_no = %s AND provider = %s ORDER BY id DESC LIMIT 2';
+		private const BY_MERCHANT = 'SELECT * FROM wp_ys_ec_shipping_labels WHERE merchant_trade_no = %s AND provider = %s ORDER BY id DESC LIMIT 20';
+		private const BY_MERCHANT2 = 'SELECT * FROM wp_ys_ec_shipping_labels WHERE merchant_trade_no = %s AND provider = %s ORDER BY id DESC LIMIT 2';
 		private const BY_LEGACY   = 'SELECT * FROM wp_ys_ec_shipping_labels WHERE order_id = %d AND provider = %s AND ( provider_trade_no = %s ) ORDER BY id DESC LIMIT 2';
 		private const BY_LEGACY2  = 'SELECT * FROM wp_ys_ec_shipping_labels WHERE order_id = %d AND provider = %s AND ( provider_trade_no = %s OR provider_trade_no = %s ) ORDER BY id DESC LIMIT 2';
 
@@ -183,13 +184,14 @@ namespace {
 			$p    = json_decode( $prepared, true );
 			$sql  = (string) ( $p['sql'] ?? $prepared );
 			$args = (array) ( $p['args'] ?? [] );
-			if ( ! in_array( $sql, [ self::BY_MERCHANT, self::BY_LEGACY, self::BY_LEGACY2 ], true ) ) {
+			$by_merchant = in_array( $sql, [ self::BY_MERCHANT, self::BY_MERCHANT2 ], true );
+			if ( ! $by_merchant && ! in_array( $sql, [ self::BY_LEGACY, self::BY_LEGACY2 ], true ) ) {
 				throw new \RuntimeException( '不支援的物流單列查詢（D4 只認商店號或舊外掛號）：' . $sql );
 			}
 			++ShipFixture::$label_reads;
 			if ( ShipFixture::$label_lookup_errors > 0 ) { --ShipFixture::$label_lookup_errors; $this->last_error = 'fixture label lookup failure'; return null; }
-			if ( self::BY_MERCHANT !== $sql && ShipFixture::$legacy_lookup_errors > 0 ) { --ShipFixture::$legacy_lookup_errors; $this->last_error = 'fixture legacy label lookup failure'; return null; }
-			$match =self::BY_MERCHANT === $sql
+			if ( ! $by_merchant && ShipFixture::$legacy_lookup_errors > 0 ) { --ShipFixture::$legacy_lookup_errors; $this->last_error = 'fixture legacy label lookup failure'; return null; }
+			$match = $by_merchant
 				? static fn( array $l ): bool => (string) ( $l['merchant_trade_no'] ?? '' ) === (string) $args[0] && $l['provider'] === $args[1]
 				: static fn( array $l ): bool => (int) $l['order_id'] === (int) $args[0] && $l['provider'] === $args[1] && in_array( (string) $l['provider_trade_no'], array_map( 'strval', array_slice( $args, 2 ) ), true );
 			$rows = [];
@@ -197,7 +199,7 @@ namespace {
 				if ( $match( $label ) ) {
 					$rows[] = (object) $label;
 				}
-				if ( 2 === count( $rows ) ) {
+				if ( ( self::BY_MERCHANT === $sql ? 20 : 2 ) === count( $rows ) ) {
 					break;
 				}
 			}
@@ -441,6 +443,7 @@ namespace YangSheep\Ecommerce\Utils {
 
 namespace YangSheep\Ecommerce\Security {
 	class YSWebhookGuard {
+		public static function verify_ip( string $context ): bool { return true; }
 		/** 照舊核心：同一簽章在 TTL 內第二次來就回 false（記住鍵）。$replay_seen 清空＝TTL 過了。 */
 		public static function check_replay( string $context, string $signature, int $ttl ): bool {
 			++\ShipFixture::$replay_calls;

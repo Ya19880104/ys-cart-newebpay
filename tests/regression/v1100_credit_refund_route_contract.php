@@ -17,6 +17,9 @@
  *   B  閘道分流：依查詢回來的 CloseStatus 決定送退款、送取消授權或不送。
  *      CloseStatus 定義照藍新官方 Woo 外掛：0 未請款、1 等待提送請款、2 請款處理中、3 請款完成。
  *   C  冪等帳本：取消授權沿用「已成功直接回覆、結果未明凍結、落盤失敗不送」。
+ *      B4-4（1.1.3）：查完才開始請款，藍新回 TRA10048（該交易正在請款狀態，手冊 NDNF-1.1.9 p.81）時，寫請店家稍後再退。
+ *      B6b、B6c（1.1.3）：Apple Pay 是信用卡一次付清（手冊 p.57 註 1、p.65），走信用卡退款；LINE Pay 走電子錢包退款，
+ *      藍新回「退款交易申請中」（1109）或「網路連線失敗」（9000）時結果不明，凍結、不重送。
  *      C3c、C3d（1.1.2）：取消授權回 TRA20001 是已受理、由金融機構批次處理（手冊 NDNF-1.1.9 4.4.2，p.63），不是拒絕。
  *   E  查詢期間別人寫入訂單：查完先清請求內快取再重讀、只加這次的退款紀錄；查詢逾時 10 秒。
  *      訂單替身照核心 YSOrder 的請求內快取（S1 自我檢查），掛勾改資料列等於另一個行程寫入。
@@ -292,6 +295,7 @@ namespace {
 	use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayClient;
 	use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayCreditGateway;
 	use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayInstallmentGateway;
+	use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayApplePayGateway;
 	use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayLinePayGateway;
 
 	spl_autoload_register(
@@ -412,6 +416,7 @@ namespace {
 			'credit'  => new YSNewebpayCreditGateway(),
 			'inst'    => new YSNewebpayInstallmentGateway(),
 			'linepay' => new YSNewebpayLinePayGateway(),
+			'applepay' => new YSNewebpayApplePayGateway(),
 		};
 	};
 	$refund = static function ( string $method_key, float $amount, string $request_id ) use ( $gateway ): array {
@@ -606,6 +611,19 @@ namespace {
 		[ 'query', 'close' ] === $kinds() && true === ( $result['success'] ?? null )
 	);
 
+	// B4-4：查詢和送出之間開始請款。
+	$in_capture = [ 'code' => 200, 'json' => [ 'Status' => 'TRA10048', 'Message' => '該交易正在請款狀態' ] ];
+	foreach ( [ 'close' => '3', 'cancel' => '0' ] as $kind => $close_status ) {
+		$reset();
+		G3::$script = [ 'query' => [ $query_ok( [ 'CloseStatus' => $close_status ] ) ], 'close' => [ $in_capture ], 'cancel' => [ $in_capture ] ];
+		$result     = $refund( 'credit', 1000.0, 'req-b4-4-' . $kind );
+		$check(
+			'B4-4-' . $kind,
+			'藍新回 TRA10048：沒有退款，告訴店家請款完成後再退',
+			[ 'query', $kind ] === $kinds() && [ 'success' => false, 'outcome' => 'rejected_terminal', 'message' => $capture_pending_message ] === $result
+		);
+	}
+
 	// B5：分期（inst）同樣分流。
 	$reset( [], [ 'gateway_id' => 'ys_ec_newebpay_installment' ] );
 	G3::$script = [ 'query' => [ $query_ok( [ 'CloseStatus' => '0' ] ) ], 'cancel' => [ $mutation_ok ], 'close' => [ $mutation_ok ] ];
@@ -631,11 +649,33 @@ namespace {
 		[ 'query' ] === $kinds() && [ 'success' => false, 'outcome' => 'rejected_terminal', 'message' => $capture_pending_message ] === $result
 	);
 
-	// B6：LINE Pay 不查詢，照舊送電子錢包退款。
+	// B6：LINE Pay 不查詢，送電子錢包退款；成功代碼是 1000（手冊 p.73）。
 	$reset( [], [ 'gateway_id' => 'ys_ec_newebpay_linepay' ] );
-	G3::$script = [ 'ewallet' => [ $mutation_ok ] ];
+	G3::$script = [ 'ewallet' => [ [ 'code' => 200, 'json' => [ 'Status' => '1000', 'Message' => '退款申請完成' ] ] ] ];
 	$result     = $refund( 'linepay', 1000.0, 'req-b6' );
-	$check( 'B6', 'LINE Pay 退款不查詢、不取消授權，照舊只送電子錢包退款', [ 'ewallet' ] === $kinds() && true === ( $result['success'] ?? null ) );
+	$check( 'B6', 'LINE Pay 退款不查詢、不取消授權，只送電子錢包退款；1000 是退款成功', [ 'ewallet' ] === $kinds() && true === ( $result['success'] ?? null ) && 'done' === ( $history()[0]['status'] ?? null ) );
+
+	foreach ( [ '3' => 'close', '0' => 'cancel' ] as $close_status => $kind ) {
+		$reset( [], [ 'gateway_id' => 'ys_ec_newebpay_applepay' ] );
+		G3::$script = [ 'query' => [ $query_ok( [ 'CloseStatus' => (string) $close_status ] ) ], 'close' => [ $mutation_ok ], 'cancel' => [ $mutation_ok ] ];
+		$result     = $refund( 'applepay', 1000.0, 'req-b6b-' . $kind );
+		$check( 'B6b-' . $kind, 'Apple Pay 走信用卡的退款與取消授權，不送電子錢包退款', [ 'query', $kind ] === $kinds() && true === ( $result['success'] ?? null ) );
+	}
+	foreach ( [ '1109', '9000' ] as $code ) {
+		$reset( [], [ 'gateway_id' => 'ys_ec_newebpay_linepay' ] );
+		G3::$script = [ 'ewallet' => [ [ 'code' => 200, 'json' => [ 'Status' => $code, 'Message' => '測試用未定' ] ], $mutation_ok ] ];
+		$result     = $refund( 'linepay', 1000.0, 'req-b6c-' . $code );
+		$again      = $refund( 'linepay', 1000.0, 'req-b6c-' . $code );
+		$check(
+			'B6c-' . $code,
+			'LINE Pay 退款還沒有結果：回結果不明，同一請求不重送',
+			[ 'ewallet' ] === $kinds() && 'indeterminate' === ( $result['outcome'] ?? '' ) && 'indeterminate' === ( $again['outcome'] ?? '' ) && 'submitting' === ( $history()[0]['status'] ?? '' )
+		);
+	}
+	$reset( [], [ 'gateway_id' => 'ys_ec_newebpay_linepay' ] );
+	G3::$script = [ 'ewallet' => [ [ 'code' => 200, 'json' => [ 'Status' => '1105', 'Message' => '可退金額不足' ] ] ] ];
+	$result     = $refund( 'linepay', 1000.0, 'req-b6d' );
+	$check( 'B6d', 'LINE Pay 退款被明確拒絕：金流沒有動，可以再試', 'rejected_terminal' === ( $result['outcome'] ?? '' ) && '可退金額不足' === $msg( $result ) && 'failed' === ( $history()[0]['status'] ?? '' ) );
 
 	// B7：查詢帶的金額：先用 paid_amount，沒有才照建單算法用訂單總額。
 	$reset( [], [ 'total' => '1200.00' ] );

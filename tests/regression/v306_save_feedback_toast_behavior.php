@@ -11,7 +11,8 @@
  * 核心沒有這兩個方法時（3.0.0～3.0.2）照舊：成功是帶框的 success、失敗是帶框的 danger，沒有浮出通知節點與紅字。
  * 舊版後台（V3 核心但重做頁判斷為假，舊樣板）的存檔失敗也照舊是帶框的 danger：舊樣板沒有印紅字的位置。
  * 供應商管理頁上「藍新設定已儲存，藍新已停用。」同樣規則：核心有浮出通知就只交給它（網址鍵 ys_ec_newebpay_disabled，
- * 並要核心載入浮出通知的腳本），沒有就照舊帶 WordPress 通知外框。
+ * 並要核心載入浮出通知的腳本），沒有就照舊帶 WordPress 通知外框。供應商已經開著時不印：沒有浮出通知的核心不會從網址
+ * 拿掉那個參數，店家在同一頁再打開藍新之後會又跳一次。
  *
  * 設定頁用真核心元件畫（tests/Support/unify-a10-render-probe.php 的 kh 模式，子程序 -n）；供應商管理頁由本檔的子程序
  * （--scenario=providers）載入真核心的通知元件後呼叫 render_disabled_notice()。每組判式另拿改壞的輸出再判一次，改壞要紅。
@@ -49,6 +50,11 @@ if ( 'providers' === $scenario ) {
 	define( 'ABSPATH', __DIR__ . '/' );
 	$GLOBALS['v306_runtime'] = 0;
 	$GLOBALS['v306_no_cap']  = false;
+	$GLOBALS['v306_open']    = false;
+	define( 'YS_CART_NEWEBPAY_DIR', $root . '/' );
+	define( 'YS_CART_NEWEBPAY_BASENAME', 'ys-cart-newebpay/ys-cart-newebpay.php' );
+	define( 'YS_CART_NEWEBPAY_VERSION', '1.1.3' );
+	eval( 'namespace YangSheep\\Ecommerce\\Core\\Provider; final class YSProviderLifecycleState { public static function is_provider_enabled( string $id, array $manifest = [], bool $force = false ): bool { return $GLOBALS["v306_open"]; } }' );
 	eval( 'namespace YangSheep\\Ecommerce\\Admin; final class YSAdminAssets { public static function is_rebuilt_request(): bool { return false; } public static function ensure_feedback_runtime( bool $with_core_api = false ): void { ++$GLOBALS["v306_runtime"]; } }' );
 	if ( ! function_exists( 'current_user_can' ) ) {
 		function current_user_can( $cap ): bool { return 'manage_options' === $cap && ! $GLOBALS['v306_no_cap']; }
@@ -78,12 +84,14 @@ if ( 'providers' === $scenario ) {
 		'providers_no_flag' => [ [ 'page' => 'ys-ec-providers', 'ys_ec_provider_updated' => '1' ], false ],
 		'other_page_flag'   => [ [ 'page' => 'ys-provider-newebpay', 'ys_ec_newebpay_disabled' => '1' ], false ],
 		'no_capability'     => [ [ 'page' => 'ys-ec-providers', 'ys_ec_newebpay_disabled' => '1' ], true ],
+		'reopened'          => [ [ 'page' => 'ys-ec-providers', 'ys_ec_newebpay_disabled' => '1' ], false ],
 	];
 	$out = [];
 	foreach ( $variants as $name => [ $get, $no_cap ] ) {
 		$_GET = $get;
 		$GLOBALS['v306_no_cap']  = $no_cap;
 		$GLOBALS['v306_runtime'] = 0;
+		$GLOBALS['v306_open']    = 'reopened' === $name;
 		ob_start();
 		\YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpaySettings::render_disabled_notice();
 		$out[ $name ] = [ 'html' => (string) ob_get_clean(), 'runtime' => $GLOBALS['v306_runtime'] ];
@@ -310,7 +318,7 @@ foreach ( $cores as $core_label => [ $core, $central ] ) {
 
 	// 供應商管理頁的「已停用」通知。
 	$result = json_decode( $child( [ PHP_BINARY, '-n', '-d', 'sys_temp_dir=' . sys_get_temp_dir(), __FILE__, '--scenario=providers', '--core=' . $core ], $core ), true, 512, JSON_THROW_ON_ERROR );
-	foreach ( [ 'providers_no_flag', 'other_page_flag', 'no_capability' ] as $quiet ) {
+	foreach ( [ 'providers_no_flag', 'other_page_flag', 'no_capability', 'reopened' ] as $quiet ) {
 		$check( "{$core_label} providers page {$quiet}: nothing is printed", '' === $result[ $quiet ]['html'] && 0 === $result[ $quiet ]['runtime'] );
 	}
 	$disabled_problems = static function ( string $html, int $runtime ) use ( $central, $xpath, $text, $has_class ): array {

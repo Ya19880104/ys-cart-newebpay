@@ -25,7 +25,7 @@ if ( ! class_exists( YSNewebpayStoreNotice::class, false ) ) {
  *   - 還在等付款（pending、offline_payment）：記成已付款，進行中的那一次移進付款嘗試歷史；
  *   - 已關單（YSPaymentSettlementPolicy::CLOSED_UNPAID_STATUSES）：一律交給 YS CART，由它分辨關單前有沒有收過款。
  *     沒收過 → 恢復成已付款、YS CART 寄恢復信；收過 → YS CART 回 duplicate（它已留紀錄並寄店家信），這裡只記帳本與訂單事件。
- * 其他都照原本的做法（呼叫端記遲到付款帳本、訂單事件、寄藍新店家信）：已付款的單（重複付款）、
+ * 其他都照原本的做法（呼叫端記遲到付款帳本、訂單事件、寄店家信）：已付款的單（重複付款）、
  * YS CART 沒有這支（3.0.5 以前）、付款嘗試歷史證明不了那一次、那一次的環境（測試／正式）和現在不同，
  * 以及先前已記錄、而且已寄信請店家人工處理的那一筆（同一份通知再送到）：店家可能已照信退款或補單，維持原紀錄。
  *
@@ -34,9 +34,9 @@ if ( ! class_exists( YSNewebpayStoreNotice::class, false ) ) {
 final class YSNewebpaySupersededCredit {
 	/** settle() 的 decision：已處理，呼叫端照 ack 回覆藍新。 */
 	public const HANDLED = 'handled';
-	/** settle() 的 decision：照原本的做法記帳本、訂單事件，並寄藍新店家信。 */
+	/** settle() 的 decision：照原本的做法記帳本、訂單事件，並寄店家信。 */
 	public const RECORD = 'record';
-	/** settle() 的 decision：照原本的做法記帳本與訂單事件，不寄藍新店家信（YS CART 已寄給店家）。 */
+	/** settle() 的 decision：照原本的做法記帳本與訂單事件，不再寄店家信（YS CART 已寄給店家）。 */
 	public const RECORD_WITHOUT_NOTICE = 'record_without_notice';
 
 	/** 已入帳（YS CART 這一次把訂單改成已付款）。 */

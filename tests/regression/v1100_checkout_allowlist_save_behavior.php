@@ -209,7 +209,15 @@ namespace {
 	$cases = [
 		'a-append' => [ 'payment', [ CREDIT_SETTING => [ CREDIT_ID, true ] ], EXISTING_LIST, '["ys_ec_atm","ys_ec_cod","ys_ec_newebpay_credit"]', 1, 0 ],
 		'b-duplicate' => [ 'payment', [ CREDIT_SETTING => [ CREDIT_ID, true ] ], CREDIT_LIST, CREDIT_LIST, 0, 0 ],
-		'c-unchecked' => [ 'payment', [ CREDIT_SETTING => [ CREDIT_ID, false ] ], CREDIT_LIST, CREDIT_LIST, 0, 0 ],
+		// 1.1.3：在藍新設定頁關掉的也移出結帳清單，「金流設置」那一列和結帳頁才一致，那一列也能直接再打開。
+		'c-unchecked' => [ 'payment', [ CREDIT_SETTING => [ CREDIT_ID, false ] ], CREDIT_LIST, EXISTING_LIST, 1, 0 ],
+		'c2-unchecked-unrestricted' => [ 'payment', [ CREDIT_SETTING => [ CREDIT_ID, false ] ], null, null, 0, 0 ],
+		'c3-unchecked-malformed' => [ 'payment', [ CREDIT_SETTING => [ CREDIT_ID, false ] ], '{"broken":1}', '{"broken":1}', 0, 0 ],
+		'c4-one-off-one-on' => [
+			'payment', [ CREDIT_SETTING => [ CREDIT_ID, false ], ATM_SETTING => [ ATM_ID, true ] ],
+			CREDIT_LIST, '["ys_ec_atm","ys_ec_cod","ys_ec_newebpay_atm"]', 2, 0,
+		],
+		'c5-unchecked-installment' => [ 'installment', [ INSTALLMENT_SETTING => [ INSTALLMENT_ID, false ] ], '["ys_ec_newebpay_installment","ys_ec_cod"]', '["ys_ec_cod"]', 1, 0 ],
 		'd-unrestricted' => [ 'payment', [ CREDIT_SETTING => [ CREDIT_ID, true ] ], null, null, 0, 0 ],
 		'e-old-core' => [ 'payment', [ CREDIT_SETTING => [ CREDIT_ID, true ] ], EXISTING_LIST, EXISTING_LIST, 0, 0 ],
 		'f-installment' => [ 'installment', [ INSTALLMENT_SETTING => [ INSTALLMENT_ID, true ] ], EXISTING_LIST, '["ys_ec_atm","ys_ec_cod","ys_ec_newebpay_installment"]', 1, 0 ],
@@ -428,6 +436,7 @@ namespace {
 	$merger_file = $core_source . '/Services/Checkout/YSCheckoutAllowlistMerge.php';
 	$lifecycle_file = $core_source . '/Core/Provider/YSProviderLifecycleState.php';
 	$registry_file = $core_source . '/Core/Provider/YSProviderLifecycleRegistry.php';
+	$switch_file = $core_source . '/Services/Payment/YSPaymentMethodSwitch.php';
 	if ( ! is_file( $merger_file ) || ! is_file( $lifecycle_file ) || ! is_file( $registry_file ) ) {
 		fwrite( STDERR, "HOST_GATE: provide the pinned V3 core archive using --core-root or YS_CART_CORE_ROOT.\n" );
 		exit( 2 );
@@ -460,6 +469,9 @@ namespace {
 			require $merger_file;
 		}
 		if ( ! $legacy_core ) {
+			if ( is_file( $switch_file ) ) {
+				require_once $switch_file;
+			}
 			require $registry_file;
 			require $lifecycle_file;
 			YSEcommerce::$rows[ PROVIDER_KEY ] = '1';

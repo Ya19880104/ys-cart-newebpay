@@ -17,11 +17,17 @@ if ( ! class_exists( YSNewebpayPaymentAttempt::class, false ) ) {
 if ( ! class_exists( YSNewebpayPayCode::class, false ) ) {
 	require_once __DIR__ . '/YSNewebpayPayCode.php';
 }
+if ( ! class_exists( YSNewebpayHttp::class, false ) ) {
+	require_once __DIR__ . '/YSNewebpayHttp.php';
+}
 if ( ! class_exists( YSNewebpayStoreNotice::class, false ) ) {
 	require_once __DIR__ . '/YSNewebpayStoreNotice.php';
 }
 if ( ! class_exists( YSNewebpaySupersededCredit::class, false ) ) {
 	require_once __DIR__ . '/YSNewebpaySupersededCredit.php';
+}
+if ( ! class_exists( YSNewebpayLatePaid::class, false ) ) {
+	require_once __DIR__ . '/YSNewebpayLatePaid.php';
 }
 
 /**
@@ -30,18 +36,21 @@ if ( ! class_exists( YSNewebpaySupersededCredit::class, false ) ) {
  *
  *   - 有證據：Core 已入帳或已是目標狀態（success）、非付款回呼被 Core 業務拒絕、對得到單但無法入帳的已付款已記進
  *     訂單事件（Core 拒收、號碼不是這張單的嘗試，後者連同「已通知」認領）、舊嘗試的已付款已記進遲到付款帳本、非付款的舊或不認得回呼。
- *   - 沒有證據：Core lost／error／缺 outcome、讀不到單、帳本、訂單事件或「已通知」認領寫入失敗。
+ *   - 沒有證據：Core lost／error／缺 outcome、讀不到單、帳本、訂單事件、「已通知」認領或給 YS CART 的紀錄寫入失敗。
  *   - 對不到任何單的已付款（handle_unmatched）：回 not_found，控制器回 404 讓藍新重送。
  *
  * 交給 Core 之前不寫訂單的任何欄位（1.1.0 起）：這份通知的付款明細鍵與門市、物流單號欄只在 Core 接受時寫。
  * 被拒收或付款嘗試已換的通知，外掛不在訂單上寫這份通知的任何欄位；Core 沒有證實（lost、error）時外掛也不補寫（見 handle()）。
  *
- * 店家信（YSNewebpayStoreNotice）：舊嘗試與不認得號碼的已付款（重複付款、關單後繳舊號碼），在付款明細認領「已通知」，
- * 認領到的這一份才寄，同一筆恰好一封。Core 拒收的不寄：已結束訂單的收款由 YS CART 自己寄；台灣的金流金額沒有小數，
- * 金額不符的拒收不會發生。寄不出不影響 ack。
+ * 店家信：舊嘗試與不認得號碼的已付款（重複付款、關單後繳舊號碼），在付款明細認領「已通知」，認領到的這一份才請 YS CART 寄
+ * （3.0.5 起），YS CART 沒有這個入口時寄外掛自己的（YSNewebpayStoreNotice），同一筆恰好一封。Core 拒收的由 YS CART 寄：
+ * 已結束訂單的收款它自己寄；訂單還在等付款的（例如金額不符），這裡留紀錄後請它寄。寄不出不影響 ack。
  *
  * 舊嘗試的已付款（1.1.2 起）：YS CART 3.0.6 有 credit_superseded_payment() 時，訂單還在等付款或已關單的，
  * 先交 YS CART 入帳（YSNewebpaySupersededCredit）；其他照上面記帳本、訂單事件與店家信。
+ *
+ * 沒有入帳的已付款（1.1.3 起）寄信前先留一筆 YS CART 讀得到的紀錄（YSNewebpayLatePaid），YS CART 才不會再開放顧客重新付款；
+ * YS CART 自己已留紀錄並寄信的不重複留。
  */
 final class YSNewebpayWebhookHandler {
 	private const OFFLINE_PAYMENT_TYPES = [ 'VACC', 'CVS', 'BARCODE' ];
@@ -214,7 +223,7 @@ final class YSNewebpayWebhookHandler {
 		} elseif ( 'failed' === $mapped ) {
 			$transition = YSPaymentLifecycleService::mark_failed(
 				$order_id,
-				$detail->add_note( 'NewebPay payment failed or was cancelled.', 'warning' ),
+				$detail->add_note( self::failure_note( $payload ), 'warning' ),
 				$source,
 				'failed',
 				$attempt_guard,
@@ -294,9 +303,17 @@ final class YSNewebpayWebhookHandler {
 		} elseif ( self::LIFECYCLE_REJECTED === $outcome ) {
 			if ( 'paid' === $mapped ) {
 				// 藍新說已付款、YS CART 拒絕入帳（例如金額不符或訂單已結束）：在訂單上寫一筆訂單事件＋CRITICAL，寫成才算已處理。
-				// 不另寄店家信：已結束訂單的目前嘗試收款由 YS CART 自己寄「已結束的訂單收到付款」；台灣的金流金額沒有小數，
-				// 金額不符的拒收不會發生。不發付款狀態變更 action（訂單狀態沒有變）。
-				$result['ack'] = self::record_unapplied_paid( 'rejected', $order_id, $payload, $merchant_order_no, $trade_no, $source );
+				// 已結束訂單的收款由 YS CART 自己留紀錄、寄「已結束的訂單收到付款」；訂單還在等付款的（例如付款頁打開後店家改了金額），
+				// 另留 YS CART 讀得到的紀錄並請它寄店家信。不發付款狀態變更 action（訂單狀態沒有變）。
+				$result['ack'] = self::record_unapplied_paid( 'rejected', $order_id, $payload, $merchant_order_no, $trade_no, $source )
+					&& YSNewebpayLatePaid::record_rejected(
+						$order_id,
+						(string) ( $transition['from'] ?? $order->status ?? '' ),
+						$merchant_order_no,
+						$trade_no,
+						self::entry_key( $payload, $trade_no ),
+						self::extract_paid_amount( $payload )
+					);
 			} else {
 				// 失敗與取號被拒：沒有款項，重送也只會再被拒。
 				$result['ack'] = true;
@@ -368,7 +385,7 @@ final class YSNewebpayWebhookHandler {
 	/**
 	 * 號碼不是目前嘗試：舊嘗試的已付款先交 YS CART 入帳（YSNewebpaySupersededCredit：訂單還在等付款或已關單，關單前有沒有收過款由 YS CART 分辨；
 	 * 入帳成已付款時發一次狀態變更 action）。沒有交或 YS CART 不收的，記進遲到付款帳本與訂單事件（不轉狀態、不碰目前嘗試），
-	 * 第一次落帳時寄恰好一封店家信（YS CART 已寄店家信的不另寄）；
+	 * 再留一筆 YS CART 讀得到的紀錄，第一次落帳時寄恰好一封店家信（YS CART 已寄店家信的不另寄）；
 	 * 舊嘗試的其他回呼只留 log；不認得的號碼記 error log，已付款另記訂單事件＋CRITICAL，並認領「已通知」後寄恰好一封店家信。
 	 * 這些都不呼叫 lifecycle、不發狀態變更 action。
 	 *
@@ -455,7 +472,7 @@ final class YSNewebpayWebhookHandler {
 		$notify_store = YSNewebpaySupersededCredit::RECORD === $credit['decision'];
 
 		$content   = (string) wp_json_encode( $payload );
-		$entry_key = '' !== $trade_no ? $trade_no : 'sha256:' . hash( 'sha256', $content );
+		$entry_key = self::entry_key( $payload, $trade_no );
 		$pay_store = self::extract_pay_store( $payload );
 		$outcome   = YSNewebpayPaymentAttempt::record_late_settlement(
 			$order_id,
@@ -562,10 +579,10 @@ final class YSNewebpayWebhookHandler {
 	 * 紀錄留在訂單上，不另設站台層清單。
 	 *
 	 * 店家信：
-	 *   - Core 拒收（'rejected'）不寄。只有目前嘗試會走到 Core，已結束訂單的收款由 YS CART 自己寄「已結束的訂單收到付款」；
-	 *     台灣的金流金額沒有小數，金額不符的拒收不會發生。舊嘗試與不認得的號碼都不經過 Core，YS CART 不會為它們寄信。
-	 *   - 號碼不是這張單的嘗試（'unknown_attempt'）但確實收到錢：事件寫成後交給 notify_store_once() 認領「已通知」，
-	 *     認領到才寄恰好一封；認領寫不進去回 false（還沒寄，重送安全）。寄不出只記 warning，不影響回傳。
+	 *   - Core 拒收（'rejected'）這裡不寄。只有目前嘗試會走到 Core，已結束訂單的收款由 YS CART 自己寄「已結束的訂單收到付款」；
+	 *     訂單還在等付款的，呼叫端留紀錄後請 YS CART 寄（YSNewebpayLatePaid::record_rejected()）。
+	 *   - 號碼不是這張單的嘗試（'unknown_attempt'）但確實收到錢：事件寫成後交給 notify_store_once() 留 YS CART 讀得到的紀錄、
+	 *     認領「已通知」，認領到才寄恰好一封；紀錄或認領寫不進去回 false（還沒寄，重送安全）。寄不出只記 warning，不影響回傳。
 	 *
 	 * 事件以 YSNewebpayPaymentAttempt::unapplied_event_key()（商店訂單編號與交易編號；交易編號空時改用回呼內容雜湊）去重，
 	 * 同一筆重送不會重複；「已通知」認領用同一把鍵。超商代碼的繳費門市記在事件的 meta，寄信的那一種也留在認領裡。
@@ -583,7 +600,7 @@ final class YSNewebpayWebhookHandler {
 	): bool {
 		$amount       = self::extract_paid_amount( $payload );
 		$payment_type = strtoupper( YSNewebpayClient::extract_result_value( $payload, 'PaymentType' ) );
-		$entry_key    = '' !== $trade_no ? $trade_no : 'sha256:' . hash( 'sha256', (string) wp_json_encode( $payload ) );
+		$entry_key    = self::entry_key( $payload, $trade_no );
 		$event_key    = YSNewebpayPaymentAttempt::unapplied_event_key( $merchant_order_no, $entry_key );
 		$pay_store    = self::extract_pay_store( $payload );
 		$message      = sprintf(
@@ -652,10 +669,16 @@ final class YSNewebpayWebhookHandler {
 		);
 	}
 
+	/** 這筆付款的識別：藍新交易編號；空白時改用回呼內容的雜湊。 */
+	private static function entry_key( array $payload, string $trade_no ): string {
+		return '' !== $trade_no ? $trade_no : 'sha256:' . hash( 'sha256', (string) wp_json_encode( $payload ) );
+	}
+
 	/**
-	 * 紀錄已寫在訂單上、但沒有入帳的已付款：在付款明細認領「已通知」（鍵＝這筆付款的訂單事件冪等鍵），
+	 * 事件已寫在訂單上、但沒有入帳的已付款：先留 YS CART 讀得到的紀錄，再在付款明細認領「已通知」（鍵＝這筆付款的訂單事件冪等鍵），
 	 * 這一份真的寫入認領才寄店家信，所以同一筆不論重送幾次、之後改走哪一條記錄路徑，都只寄一封。
-	 * 認領寫不進去時還沒寄：記 CRITICAL、回 false，讓藍新重送再認領一次。寄不出只記 warning，不影響回傳。
+	 * 信請 YS CART 寄：它自己記得寄過哪幾筆，訂單之後由另一筆付清時不會再寄一次；YS CART 沒有這個入口時才寄外掛自己的。
+	 * 紀錄或認領寫不進去時還沒寄：記 CRITICAL、回 false，讓藍新重送再做一次。寄不出只記 warning，不影響回傳。
 	 *
 	 * @param string              $reason    YSNewebpayStoreNotice::REASON_RETIRED｜REASON_UNKNOWN
 	 * @param string              $entry_key 這筆付款的識別（藍新交易編號；空白時是內容雜湊）
@@ -672,6 +695,10 @@ final class YSNewebpayWebhookHandler {
 		string $source,
 		array $facts = []
 	): bool {
+		$kind = YSNewebpayStoreNotice::REASON_RETIRED === $reason ? YSNewebpayLatePaid::KIND_PREVIOUS : YSNewebpayLatePaid::KIND_UNKNOWN;
+		if ( ! YSNewebpayLatePaid::record( $order_id, $merchant_order_no, $trade_no, $entry_key, self::extract_paid_amount( $payload ), $kind ) ) {
+			return false;
+		}
 		$claim = YSNewebpayStoreNotice::claim( $order_id, $claim_key, YSNewebpayPaymentAttempt::notice_keys( $merchant_order_no, $entry_key ), $facts );
 		if ( YSNewebpayStoreNotice::CLAIM_FAILED === $claim ) {
 			YSLogger::error( 'newebpay', 'CRITICAL: 藍新已付款但未入帳，紀錄已寫在訂單上，但店家通知的認領寫不進去；回非 200 讓藍新重送', [
@@ -684,7 +711,7 @@ final class YSNewebpayWebhookHandler {
 			] );
 			return false;
 		}
-		if ( YSNewebpayStoreNotice::CLAIMED === $claim ) {
+		if ( YSNewebpayStoreNotice::CLAIMED === $claim && ! YSNewebpayLatePaid::ask_ys_cart_to_notify( $order_id ) ) {
 			YSNewebpayStoreNotice::send( $order_id, $reason, self::notice_facts( $payload, $merchant_order_no, $trade_no ) );
 		}
 
@@ -840,14 +867,15 @@ final class YSNewebpayWebhookHandler {
 			return false;
 		}
 
-		$expected_gateway = match ( $payment_type ) {
-			'VACC'    => 'ys_ec_newebpay_atm',
-			'CVS'     => 'ys_ec_newebpay_cvs',
-			'BARCODE' => 'ys_ec_newebpay_barcode',
+		// 舊版把超商條碼也記成 cvs_code，和現在的對照不同，這裡照舊版寫死。
+		[ $expected_gateway, $recorded_type ] = match ( $payment_type ) {
+			'VACC'    => [ 'ys_ec_newebpay_atm', 'atm' ],
+			'CVS'     => [ 'ys_ec_newebpay_cvs', 'cvs_code' ],
+			'BARCODE' => [ 'ys_ec_newebpay_barcode', 'cvs_code' ],
 		};
 		if ( $expected_gateway !== ( $order->gateway_id ?? null )
 			|| $payment_type !== ( $detail['newebpay_payment_type'] ?? null )
-			|| self::canonical_payment_type( $payment_type, $expected_gateway ) !== ( $detail['payment_type'] ?? null )
+			|| $recorded_type !== ( $detail['payment_type'] ?? null )
 			|| $trade_no !== ( $detail['trade_no'] ?? null )
 			|| $trade_no !== ( $detail['gateway_trade_no'] ?? null )
 		) {
@@ -910,6 +938,21 @@ final class YSNewebpayWebhookHandler {
 			|| ( self::STATUS_DUPLICATE_ORDER_NO === $status && in_array( $order_status, [ 'pending', 'offline_payment' ], true ) );
 	}
 
+	/**
+	 * 訂單紀錄裡「藍新說沒有成功」的那一行：藍新給的說明與代碼，先遮罩、去掉標籤與控制字元、最多 80 字。
+	 *
+	 * @param array<string,mixed> $payload
+	 */
+	private static function failure_note( array $payload ): string {
+		$clean = static fn( mixed $value, int $length ): string => is_scalar( $value )
+			? mb_substr( trim( (string) preg_replace( '/[\x00-\x20\x7F]+/', ' ', strip_tags( YSNewebpayHttp::redact( (string) $value, [] ) ) ) ), 0, $length )
+			: '';
+		$said  = $clean( $payload['Message'] ?? '', 80 );
+		$code  = $clean( $payload['Status'] ?? '', 20 );
+
+		return '藍新通知付款沒有成功' . ( '' !== $said ? '：' . $said : '' ) . ( '' !== $code ? '（' . $code . '）' : '' ) . '。';
+	}
+
 	private static function build_detail_dto( array $payload, string $gateway_id ): YSPaymentDetailDTO {
 		$payment_type = strtoupper( YSNewebpayClient::extract_result_value( $payload, 'PaymentType' ) );
 		$trade_no     = YSNewebpayClient::extract_result_value( $payload, 'TradeNo' );
@@ -923,7 +966,8 @@ final class YSNewebpayWebhookHandler {
 			'gateway_trade_no'   => $trade_no,
 			'card_4no'           => YSNewebpayClient::extract_result_value( $payload, 'Card4No' ),
 			'card_6no'           => YSNewebpayClient::extract_result_value( $payload, 'Card6No' ),
-			'auth_code'          => YSNewebpayClient::extract_result_value( $payload, 'Auth' ),
+			// 沒有付款成功就沒有授權碼：YS CART 的感謝頁有值就會列出來。
+			'auth_code'          => 'paid' === self::map_status( $payload ) ? YSNewebpayClient::extract_result_value( $payload, 'Auth' ) : '',
 			'pay_no'             => YSNewebpayPayCode::pay_no( $payload ),
 			'bank_type'          => YSNewebpayPayCode::bank_code( $payload ),
 			'expire_date'        => YSNewebpayPayCode::expire_at( $payload ),
@@ -976,7 +1020,8 @@ final class YSNewebpayWebhookHandler {
 		return match ( $payment_type ) {
 			'CREDIT', 'WEBATM' => str_contains( $gateway_id, 'installment' ) ? 'credit_inst' : 'credit_card',
 			'VACC'            => 'atm',
-			'CVS', 'BARCODE'  => 'cvs_code',
+			'CVS'             => 'cvs_code',
+			'BARCODE'         => YSNewebpayPayCode::barcode_payment_type(),
 			'LINEPAY'         => 'line_pay',
 			'APPLEPAY'        => 'apple_pay',
 			default           => '',

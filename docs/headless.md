@@ -50,6 +50,10 @@ The response contains `action_url` and hidden `fields`. Submit the returned form
 in the top-level browser window or a popup; do not call the store callback route
 from browser UI.
 
+When NewebPay refuses to open the map, the route answers 400 with the code
+`map_url_failed`, a `message` that can be shown to the customer as it is, and no
+`fields`.
+
 Convenience-store logistics data returned by NewebPay callbacks is normalized to:
 
 ```json

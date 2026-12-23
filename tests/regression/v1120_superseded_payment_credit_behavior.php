@@ -140,6 +140,9 @@ spl_autoload_register( static function ( string $class ) use ( $plugin ): void {
 	}
 } );
 
+// 這支只看外掛自己的信；YS CART 有人接晚到付款時由它寄，見 v1130_unpaid_redirect_reopen_behavior.php 的 F 組。
+function has_action( string $name, mixed $callback = false ): bool { return false; }
+
 use YangSheep\Ecommerce\Admin\YSOrderAdmin as Admin;
 use YangSheep\Ecommerce\Email\YSEmailManager as Mail;
 use YangSheep\Ecommerce\Models\YSOrder as O;

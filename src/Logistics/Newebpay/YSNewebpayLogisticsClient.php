@@ -13,11 +13,28 @@ if ( ! class_exists( YSNewebpayHttp::class, false ) ) {
 	require_once dirname( __DIR__, 2 ) . '/Gateway/Newebpay/YSNewebpayHttp.php';
 }
 
+/**
+ * 藍新超商物流（物流服務技術串接手冊 NDNSv1.0.0）。
+ *
+ * 送出的內層資料照藍新提供的物流範例程式：表單欄位依序放進物件，值都是字串，用 json_encode 的預設寫法（中文是 \uXXXX、斜線是 \/），
+ * AES-256-CBC 標準補位後轉十六進位，再算 HashData_。格式不同時藍新解不開，回 4104「加密資料有誤」。
+ */
 final class YSNewebpayLogisticsClient {
 	private const TEST_BASE_URL = 'https://ccore.newebpay.com/API/Logistic/';
 	private const PROD_BASE_URL = 'https://core.newebpay.com/API/Logistic/';
 
 	public const API_VERSION = '1.0';
+
+	/** 每一支 API 的內層欄位與順序，同範例程式的表單；不在表上的不送，沒有給的不送。 */
+	private const REQUEST_FIELDS = [
+		'storeMap'       => [ 'LgsType', 'ShipType', 'MerchantOrderNo', 'Version', 'TimeStamp', 'RespondType', 'UID_', 'ReturnURL', 'ExtraData', 'StoreName', 'StoreTel', 'StoreAddr', 'StoreID' ],
+		'createShipment' => [ 'LgsType', 'TradeType', 'ShipType', 'MerchantOrderNo', 'Amt', 'Version', 'TimeStamp', 'RespondType', 'UID_', 'NotifyURL', 'ItemDesc', 'UserName', 'UserTel', 'UserEmail', 'StoreID' ],
+		'getShipmentNo'  => [ 'MerchantOrderNo', 'Version', 'TimeStamp', 'RespondType', 'UID_' ],
+		'printLabel'     => [ 'LgsType', 'ShipType', 'MerchantOrderNo', 'Version', 'TimeStamp', 'RespondType', 'UID_' ],
+		'queryShipment'  => [ 'MerchantOrderNo', 'Version', 'TimeStamp', 'RespondType', 'UID_' ],
+		'modifyShipment' => [ 'UID_', 'MerchantOrderNo', 'LgsType', 'ShipType', 'UserName', 'UserTel', 'UserEmail', 'StoreID', 'Version', 'TimeStamp', 'RespondType' ],
+		'trace'          => [ 'MerchantOrderNo', 'Version', 'TimeStamp', 'RespondType', 'UID_' ],
+	];
 
 	private string $uid;
 	private string $hash_key;
@@ -31,8 +48,9 @@ final class YSNewebpayLogisticsClient {
 	 */
 	public function __construct( array $overrides = [] ) {
 		$this->uid           = (string) ( $overrides['uid'] ?? $overrides['merchant_id'] ?? YSNewebpaySettings::get( 'merchant_id', '' ) );
-		$this->hash_key      = $this->decrypt_secret( (string) ( $overrides['hash_key'] ?? YSNewebpaySettings::get( 'hash_key', '' ) ) );
-		$this->hash_iv       = $this->decrypt_secret( (string) ( $overrides['hash_iv'] ?? YSNewebpaySettings::get( 'hash_iv', '' ) ) );
+		// 前後空白先去掉：加密與雜湊要用同一組金鑰。
+		$this->hash_key      = trim( $this->decrypt_secret( (string) ( $overrides['hash_key'] ?? YSNewebpaySettings::get( 'hash_key', '' ) ) ) );
+		$this->hash_iv       = trim( $this->decrypt_secret( (string) ( $overrides['hash_iv'] ?? YSNewebpaySettings::get( 'hash_iv', '' ) ) ) );
 		$this->test_mode     = '1' === (string) ( $overrides['test_mode'] ?? YSNewebpaySettings::get( 'test_mode', '1' ) );
 		$this->debug_enabled = '1' === (string) ( $overrides['debug_enabled'] ?? YSNewebpaySettings::get( 'debug_enabled', '0' ) );
 	}
@@ -85,7 +103,7 @@ final class YSNewebpayLogisticsClient {
 	public function build_foreground_form( string $api, array $payload ): array {
 		return [
 			'action_url' => $this->get_endpoint_url( $api ),
-			'fields'     => $this->build_envelope( $payload ),
+			'fields'     => $this->build_envelope( $api, $payload ),
 		];
 	}
 
@@ -93,8 +111,8 @@ final class YSNewebpayLogisticsClient {
 	 * @param array<string,mixed> $payload
 	 * @return array<string,string>
 	 */
-	public function build_envelope( array $payload ): array {
-		$encrypt_data = $this->encrypt_payload( $payload );
+	public function build_envelope( string $api, array $payload ): array {
+		$encrypt_data = $this->encrypt_payload( $this->request_fields( $api, $payload ) );
 
 		return [
 			'UID_'          => $this->uid,
@@ -106,20 +124,46 @@ final class YSNewebpayLogisticsClient {
 	}
 
 	/**
+	 * 照 REQUEST_FIELDS 排好內層欄位，補上版本、回傳格式與商店代號；值一律是字串，多筆商店訂單編號是清單。
+	 *
 	 * @param array<string,mixed> $payload
+	 * @return array<string,string|list<string>>
 	 */
-	public function encrypt_payload( array $payload ): string {
-		ksort( $payload );
-		$query     = http_build_query( $payload );
+	private function request_fields( string $api, array $payload ): array {
+		if ( ! isset( self::REQUEST_FIELDS[ $api ] ) ) {
+			throw new \InvalidArgumentException( 'Unknown NewebPay logistics API: ' . $api );
+		}
+
+		$payload['Version']     = self::API_VERSION;
+		$payload['RespondType'] = 'JSON';
+		$payload['UID_']        = $this->uid;
+
+		$fields = [];
+		foreach ( self::REQUEST_FIELDS[ $api ] as $name ) {
+			if ( ! isset( $payload[ $name ] ) ) {
+				continue;
+			}
+			$fields[ $name ] = is_array( $payload[ $name ] )
+				? array_values( array_map( 'strval', $payload[ $name ] ) )
+				: (string) $payload[ $name ];
+		}
+
+		return $fields;
+	}
+
+	/**
+	 * @param array<string,string|list<string>> $fields
+	 */
+	private function encrypt_payload( array $fields ): string {
 		$encrypted = openssl_encrypt(
-			$this->add_padding( $query ),
-			'aes-256-cbc',
-			trim( $this->hash_key ),
-			OPENSSL_RAW_DATA | OPENSSL_ZERO_PADDING,
-			trim( $this->hash_iv )
+			(string) wp_json_encode( $fields ),
+			'AES-256-CBC',
+			$this->hash_key,
+			OPENSSL_RAW_DATA,
+			$this->hash_iv
 		);
 
-		return false !== $encrypted ? trim( bin2hex( $encrypted ) ) : '';
+		return false !== $encrypted ? bin2hex( $encrypted ) : '';
 	}
 
 	public function decrypt_payload( string $encrypt_data ): ?array {
@@ -131,9 +175,9 @@ final class YSNewebpayLogisticsClient {
 		$decrypted = openssl_decrypt(
 			$binary,
 			'aes-256-cbc',
-			trim( $this->hash_key ),
+			$this->hash_key,
 			OPENSSL_RAW_DATA | OPENSSL_ZERO_PADDING,
-			trim( $this->hash_iv )
+			$this->hash_iv
 		);
 
 		if ( false === $decrypted || '' === $decrypted ) {
@@ -147,18 +191,33 @@ final class YSNewebpayLogisticsClient {
 
 		$json = json_decode( $decrypted, true );
 		if ( is_array( $json ) ) {
-			return $json;
+			return self::with_ret_id( $json );
 		}
 
 		$query = [];
 		parse_str( $decrypted, $query );
 
-		return ! empty( $query ) ? $query : null;
+		return ! empty( $query ) ? self::with_ret_id( $query ) : null;
 	}
 
-	private function add_padding( string $value, int $block_size = 32 ): string {
-		$pad = $block_size - ( strlen( $value ) % $block_size );
-		return $value . str_repeat( chr( $pad ), $pad );
+	/**
+	 * 貨態代碼的欄位，手冊的欄位表印成 Retld（第四個字母是小寫的 L），附錄標題是 RetId；統一成 RetId，貨態歷程的每一筆也是。
+	 *
+	 * @param array<mixed> $data
+	 * @return array<mixed>
+	 */
+	private static function with_ret_id( array $data ): array {
+		foreach ( $data as $name => $value ) {
+			if ( is_array( $value ) ) {
+				$data[ $name ] = self::with_ret_id( $value );
+			}
+		}
+		if ( isset( $data['Retld'] ) && ! isset( $data['RetId'] ) ) {
+			$data['RetId'] = $data['Retld'];
+			unset( $data['Retld'] );
+		}
+
+		return $data;
 	}
 
 	/**
@@ -286,48 +345,104 @@ final class YSNewebpayLogisticsClient {
 	}
 
 	/**
+	 * 由伺服器先向藍新開一次門市地圖，看藍新收不收這家商店的資料。
+	 *
+	 * 藍新拒絕時回的是錯誤代碼（顧客的瀏覽器會直接看到那段原始資料）；正常時是地圖網頁或轉址。
+	 *   open     藍新沒有拒絕
+	 *   refused  藍新回了錯誤代碼，或 HTTP 5xx
+	 *   unknown  這台主機問不到（連不上、被擋下）；不代表顧客的瀏覽器開不了
+	 *
 	 * @param array<string,mixed> $payload
-	 * @return array{success:bool,data:array<string,mixed>|null,message:string,status:string,raw:array<string,mixed>|null}
+	 * @return array{state:string,code:string,message:string,http_status:int,raw_head:string}
 	 */
-	private function post_logistics( string $api, array $payload ): array {
-		if ( ! $this->is_configured() ) {
-			return [
-				'success' => false,
-				'data'    => null,
-				'message' => 'NewebPay logistics settings are incomplete.',
-				'status'  => 'CONFIG_ERROR',
-				'raw'     => null,
-			];
+	public function probe_store_map( array $payload, int $timeout = 10 ): array {
+		$response = $this->send( 'storeMap', $payload, $timeout );
+		if ( is_wp_error( $response ) ) {
+			return [ 'state' => 'unknown', 'code' => '', 'message' => $response->get_error_message(), 'http_status' => 0, 'raw_head' => '' ];
 		}
 
+		$body = (string) wp_remote_retrieve_body( $response );
+		$raw  = json_decode( $body, true );
+		if ( ! is_array( $raw ) && str_starts_with( $body, 'Status=' ) ) {
+			parse_str( $body, $raw );
+		}
+		$http = $this->last_http_status;
+		$code = is_array( $raw ) ? self::text( $raw['Status'] ?? '' ) : '';
+		if ( is_array( $raw ) && 'SUCCESS' !== strtoupper( $code ) ) {
+			$state = 'refused';
+		} elseif ( $http >= 500 ) {
+			$state = 'refused';
+		} else {
+			$state = $http >= 200 && $http < 400 ? 'open' : 'unknown';
+		}
+
+		return [
+			'state'       => $state,
+			'code'        => $code,
+			'message'     => is_array( $raw ) ? YSNewebpayHttp::redact( self::text( $raw['Message'] ?? '' ), [ $this->hash_key, $this->hash_iv ] ) : '',
+			'http_status' => $http,
+			'raw_head'    => YSNewebpayHttp::log_head( $body, [ $this->hash_key, $this->hash_iv ] ),
+		];
+	}
+
+	/** 回應裡該是文字的欄位；不是單一值（例如陣列）時當作沒有。 */
+	private static function text( mixed $value ): string {
+		return is_scalar( $value ) ? (string) $value : '';
+	}
+
+	/**
+	 * @param array<string,mixed> $payload
+	 * @return array<string,mixed>|\WP_Error
+	 */
+	private function send( string $api, array $payload, int $timeout ) {
 		$response = wp_remote_post(
 			$this->get_endpoint_url( $api ),
 			[
-				'timeout'     => 30,
+				'timeout'     => $timeout,
 				'redirection' => 0,
 				'user-agent'  => YSNewebpayHttp::user_agent(),
 				'sslverify'   => true,
 				'headers'     => [ 'Content-Type' => 'application/x-www-form-urlencoded' ],
-				'body'        => http_build_query( $this->build_envelope( $payload ) ),
+				'body'        => http_build_query( $this->build_envelope( $api, $payload ) ),
 			]
 		);
+		$this->last_http_status = is_wp_error( $response ) ? 0 : (int) wp_remote_retrieve_response_code( $response );
 
-		if ( is_wp_error( $response ) ) {
-			$this->last_http_status = 0;
-			YSLogger::error( 'newebpay_logistics', $api . ' HTTP error', [ 'message' => $response->get_error_message() ] );
+		return $response;
+	}
 
+	/**
+	 * @param array<string,mixed> $payload
+	 * @return array{success:bool,data:array<string,mixed>|null,message:string,status:string,http_status:int,raw:array<string,mixed>|null} http_status 是 0 代表沒有送出或沒有收到回應。
+	 */
+	private function post_logistics( string $api, array $payload ): array {
+		if ( ! $this->is_configured() ) {
 			return [
-				'success' => false,
-				'data'    => null,
-				'message' => $response->get_error_message(),
-				'status'  => 'HTTP_ERROR',
-				'raw'     => null,
+				'success'     => false,
+				'data'        => null,
+				'message'     => 'NewebPay logistics settings are incomplete.',
+				'status'      => 'CONFIG_ERROR',
+				'http_status' => 0,
+				'raw'         => null,
 			];
 		}
 
-		$this->last_http_status = (int) wp_remote_retrieve_response_code( $response );
-		$raw_body               = (string) wp_remote_retrieve_body( $response );
-		$raw                    = json_decode( $raw_body, true );
+		$response = $this->send( $api, $payload, 30 );
+		if ( is_wp_error( $response ) ) {
+			YSLogger::error( 'newebpay_logistics', $api . ' HTTP error', [ 'message' => $response->get_error_message() ] );
+
+			return [
+				'success'     => false,
+				'data'        => null,
+				'message'     => $response->get_error_message(),
+				'status'      => 'HTTP_ERROR',
+				'http_status' => 0,
+				'raw'         => null,
+			];
+		}
+
+		$raw_body = (string) wp_remote_retrieve_body( $response );
+		$raw      = json_decode( $raw_body, true );
 		if ( $this->last_http_status < 200 || $this->last_http_status >= 300 ) {
 			YSLogger::error( 'newebpay_logistics', $api . ' 沒有得到藍新的正常回應（HTTP ' . $this->last_http_status . '）', [
 				'merchant_order_no' => is_scalar( $payload['MerchantOrderNo'] ?? null ) ? (string) $payload['MerchantOrderNo'] : '',
@@ -342,12 +457,12 @@ final class YSNewebpayLogisticsClient {
 			$raw = is_array( $parsed ) ? $parsed : [];
 		}
 
-		$status  = strtoupper( (string) ( $raw['Status'] ?? '' ) );
-		$message = (string) ( $raw['Message'] ?? '' );
+		$status  = strtoupper( self::text( $raw['Status'] ?? '' ) );
+		$message = self::text( $raw['Message'] ?? '' );
 		$data    = null;
 
-		$encrypt_data = (string) ( $raw['EncryptData_'] ?? $raw['EncryptData'] ?? '' );
-		$hash_data    = (string) ( $raw['HashData_'] ?? $raw['HashData'] ?? '' );
+		$encrypt_data = self::text( $raw['EncryptData_'] ?? $raw['EncryptData'] ?? '' );
+		$hash_data    = self::text( $raw['HashData_'] ?? $raw['HashData'] ?? '' );
 		if ( '' !== $encrypt_data && '' !== $hash_data ) {
 			$data = $this->verify_and_decode_callback(
 				[
@@ -366,11 +481,12 @@ final class YSNewebpayLogisticsClient {
 			&& in_array( $status, [ 'SUCCESS', 'OK' ], true );
 
 		return [
-			'success' => $success,
-			'data'    => $data,
-			'message' => $success ? '' : ( '' !== $message ? $message : 'NewebPay logistics API request failed.' ),
-			'status'  => '' !== $status ? $status : ( $success ? 'SUCCESS' : 'FAILED' ),
-			'raw'     => $raw,
+			'success'     => $success,
+			'data'        => $data,
+			'message'     => $success ? '' : ( '' !== $message ? $message : 'NewebPay logistics API request failed.' ),
+			'status'      => '' !== $status ? $status : ( $success ? 'SUCCESS' : 'FAILED' ),
+			'http_status' => $this->last_http_status,
+			'raw'         => $raw,
 		];
 	}
 }

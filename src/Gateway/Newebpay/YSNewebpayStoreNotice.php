@@ -18,10 +18,11 @@ defined( 'ABSPATH' ) || exit;
  * 寄的情況：
  *   - 舊付款嘗試收到付款：重複付款（訂單已由目前的付款完成），或訂單已取消、逾時後顧客繳了舊號碼。
  *   - 號碼已不是這張訂單目前或先前的付款嘗試，但藍新回報已付款（處理途中付款嘗試換了、付款嘗試歷史已滿）。
- * 不寄的情況：Core 拒收的目前嘗試已付款。已結束訂單的收款由 YS CART 自己寄「已結束的訂單收到付款」；
- * 台灣的金流金額沒有小數，金額不符的拒收不會發生。
+ * 不寄的情況：Core 拒收的目前嘗試已付款，都由 YS CART 寄。已結束訂單的收款它自己寄「已結束的訂單收到付款」；
+ * 訂單還在等付款的（例如金額不符），由 YSNewebpayLatePaid::record_rejected() 留紀錄後請它寄。
  *
- * 寄法：用 YS CART 的店家通知範本 admin_payment_settlement_unresolved（收件人同新訂單通知）；
+ * 寄法：認領之後先請 YS CART 寄（3.0.5 起，YSNewebpayLatePaid::ask_ys_cart_to_notify()），它沒有這個入口時才用 send()：
+ * 用 YS CART 的店家通知範本 admin_payment_settlement_unresolved（收件人同新訂單通知）；
  * YS CART 沒有這個 API 或讀不到訂單時，退回 wp_mail 寄給 YS CART 設定的店家信箱。不另設站台層的待核清單，紀錄留在訂單上。
  *
  * 恰好一封：在付款明細 `_ys_newebpay_unapplied_notices` 以這筆付款的訂單事件冪等鍵 CAS 認領「已通知」（claim()），

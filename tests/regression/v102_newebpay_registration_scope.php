@@ -5,6 +5,7 @@ declare(strict_types=1);
 $root   = dirname(__DIR__, 2);
 $plugin = (string) file_get_contents($root . '/src/Plugin.php');
 $settings = (string) file_get_contents($root . '/src/Gateway/Newebpay/YSNewebpaySettings.php');
+$gateway = (string) file_get_contents($root . '/src/Gateway/Newebpay/YSNewebpayGatewayBase.php');
 $store = (string) file_get_contents($root . '/src/Shipping/Newebpay/YSNewebpayStoreSelector.php');
 $main = (string) file_get_contents($root . '/ys-cart-newebpay.php');
 $manifest = (string) file_get_contents($root . '/manifest.php');
@@ -75,7 +76,8 @@ v102_assert_contains("is_capability_enabled( 'ys_newebpay', 'payment'", $plugin,
 v102_assert_contains("is_capability_enabled( 'ys_newebpay', 'shipping'", $plugin, 'shipping capability uses lifecycle state');
 v102_assert_contains('function is_logistics_method_enabled', $settings, 'settings expose per-logistics registration gate');
 v102_assert_contains("is_method_enabled( 'shipping', \$method_id", $shipping_body, 'shipping registration checks each lifecycle method switch');
-v102_assert_contains("is_method_enabled( 'payment', \$method_id", $gateway_body, 'gateway registration checks each lifecycle method switch');
+v102_assert_true(false === strpos($gateway_body, 'is_method_enabled('), 'a single payment method that is off stays registered, so its row in YS CART can turn it on again');
+v102_assert_contains('YSNewebpaySettings::is_method_enabled( $this->method_key )', v102_method_body($gateway, 'process_payment'), 'a payment method that is off is refused when it is submitted');
 v102_assert_contains('is_shipping_enabled()', $map_body, 'store map route checks shipping capability');
 v102_assert_contains('provider_disabled', $map_body, 'store map route returns provider-disabled error');
 v102_assert_contains("is_method_enabled( 'shipping', \$shipping_id", $map_body, 'store map route checks selected lifecycle method state');

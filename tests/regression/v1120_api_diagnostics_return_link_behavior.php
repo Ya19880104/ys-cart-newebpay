@@ -31,8 +31,6 @@ use YangSheep\YSCartNewebpay\Logistics\Newebpay\YSNewebpayLogisticsClient;
 
 require __DIR__ . '/../Support/newebpay-payment-fixture.php';
 
-preg_match( "/define\( 'YS_CART_NEWEBPAY_VERSION', '([^']+)' \)/", (string) file_get_contents( $plugin . '/ys-cart-newebpay.php' ), $plugin_version );
-define( 'YS_CART_NEWEBPAY_VERSION', $plugin_version[1] ?? '' );
 $agent = 'YS-CART-NewebPay/' . YS_CART_NEWEBPAY_VERSION;
 
 /** 送出的第幾筆連線：網址、表單欄位、連線識別。 */
@@ -79,13 +77,24 @@ $h2 = new YSNewebpayClient();
 $h2->query_trade( 'YS1T1', 100 );
 $h2->refund_credit_card( 'YS1T1', 100 );
 $h2->cancel_credit_card( 'YS1T1', 100 );
-$h2->refund_ewallet( '23092714215835071', 'YS1T1', 100 );
+$h2->refund_ewallet( 'LINEPAY', 'YS1T1', 100 );
 $h2_shipping = new YSNewebpayLogisticsClient();
 $h2_shipping->create_shipment( [ 'MerchantOrderNo' => 'YS1T1' ] );
 $h2_shipping->query_shipment( [ 'MerchantOrderNo' => 'YS1T1' ] );
 $h2_calls = $sent();
 $check( 6 === count( $h2_calls ) && [ $agent ] === array_values( array_unique( array_column( $h2_calls, 'agent' ) ) ) && 1 === preg_match( '#^YS-CART-NewebPay/\d+\.\d+\.\d+$#D', $agent ),
 	'H2 the query, the refund, the cancellation, the wallet refund and the logistics calls all identify themselves as the plugin name and version, without the shop address', array_column( $h2_calls, 'agent', 'url' ) );
+
+// 電子錢包退款（手冊 4.6，p.70–76）：JSON 加密，外層欄位和其他 API 不同。
+$h8       = array_values( array_filter( $h2_calls, static fn ( array $call ): bool => str_contains( $call['url'], 'EWallet' ) ) )[0];
+$h8_plain = (string) $client->decrypt_trade_info( (string) ( $h8['form']['EncryptData_'] ?? '' ) );
+$h8_keys  = array_keys( $h8['form'] );
+sort( $h8_keys );
+$check( 'https://ccore.newebpay.com/API/EWallet/refund' === $h8['url'] && [ 'EncryptData_', 'HashData_', 'RespondType_', 'UID_', 'Version_' ] === $h8_keys
+	&& [ NW_MID, '1.1', 'JSON' ] === [ $h8['form']['UID_'], $h8['form']['Version_'], $h8['form']['RespondType_'] ]
+	&& 1 === preg_match( '/^\{"MerchantOrderNo":"YS1T1","Amount":"100","TimeStamp":"\d{10}","PaymentType":"LINEPAY"\}$/D', $h8_plain )
+	&& strtoupper( hash( 'sha256', 'HashKey=' . NW_KEY . '&' . $h8['form']['EncryptData_'] . '&HashIV=' . NW_IV ) ) === $h8['form']['HashData_'],
+	'H8 the wallet refund sends the address, the outer fields, the JSON content and the hash of the manual (p.70-76)', [ $h8, $h8_plain ] );
 
 /** 一張用藍新信用卡付清、收過款的訂單。 */
 $paid_order = static function ( int $id ) use ( $seed, $number, $now ): void {
@@ -269,9 +278,27 @@ $reset();
 $seed( 931, 'ys_ec_newebpay_credit' );
 $seed( 933, 'ys_ec_newebpay_credit' );
 $r6_row = O::$rows[933];
-$r6     = $return( $post( [ 'Status' => 'MPG03009', 'Message' => '交易失敗', 'Result' => [ 'MerchantID' => NW_MID, 'MerchantOrderNo' => $number( 931 ), 'Amt' => 1000, 'PaymentType' => 'CREDIT', 'RespondCode' => '05', 'Card6No' => '431195', 'Card4No' => '2222' ] ] ) + $link( 933 ) );
+$r6     = $return( $post( [ 'Status' => 'MPG03009', 'Message' => '交易失敗', 'Result' => [ 'MerchantID' => NW_MID, 'MerchantOrderNo' => $number( 931 ), 'Amt' => 1000, 'PaymentType' => 'CREDIT', 'TradeNo' => '26122218000000931', 'Auth' => '930637', 'RespondCode' => '05', 'Card6No' => '431195', 'Card4No' => '2222' ] ] ) + $link( 933 ) );
 $check( $thankyou( 931 ) === $r6 && 'failed' === O::$rows[931]['status'] && null === O::$rows[931]['paid_at'] && $r6_row === O::$rows[933] && [ 931 ] === O::$tks,
 	'R6 a declined card newebpay names itself: that order fails and is the one shown, whatever the address carried', [ $r6, O::$rows[931]['status'], O::$tks ] );
+$failed = p_detail_of( 931 );
+$notes  = array_column( (array) ( $failed['notes'] ?? [] ), 'note' );
+$check( in_array( '藍新通知付款沒有成功：交易失敗（MPG03009）。', $notes, true ) && [] === preg_grep( '/NewebPay|payment failed/i', $notes ), 'R7 the order log says in Chinese what newebpay answered to the declined card', $notes );
+$check( '' === (string) ( $failed['auth_code'] ?? '' ) && '2222' === ( $failed['card_4no'] ?? null ) && '26122218000000931' === ( $failed['trade_no'] ?? null ), 'R8 a declined card has no authorization code to show; the card and the trade number stay', $failed );
+$return( $post( [ 'Status' => 'SUCCESS', 'Message' => '授權成功', 'Result' => [ 'MerchantID' => NW_MID, 'MerchantOrderNo' => $number( 933 ), 'Amt' => 1000, 'PaymentType' => 'CREDIT', 'TradeNo' => '26122218000000933', 'Auth' => '930637', 'PayTime' => '2026-12-22 19:01:08', 'RespondCode' => '00', 'Card6No' => '431195', 'Card4No' => '2222' ] ] ) );
+$check( 'processing' === O::$rows[933]['status'] && '930637' === ( p_detail_of( 933 )['auth_code'] ?? null ), 'R9 a paid card keeps its authorization code', p_detail_of( 933 ) );
+$said = [];
+foreach ( [
+	'nothing said'  => [ '', '藍新通知付款沒有成功（MPG03009）。' ],
+	'long and odd'  => [ "卡號 4311-9522-2222-2222\n<b>" . str_repeat( '長', 200 ), null ],
+] as $name => [ $message, $expected ] ) {
+	$reset();
+	$seed( 931, 'ys_ec_newebpay_credit' );
+	$return( $post( [ 'Status' => 'MPG03009', 'Message' => $message, 'Result' => [ 'MerchantID' => NW_MID, 'MerchantOrderNo' => $number( 931 ), 'Amt' => 1000, 'PaymentType' => 'CREDIT' ] ] ) );
+	$line = array_values( preg_grep( '/^藍新通知付款沒有成功/u', array_column( (array) ( p_detail_of( 931 )['notes'] ?? [] ), 'note' ) ) )[0] ?? '';
+	if ( null === $expected ? ( '' === $line || str_contains( $line, '4311' ) || 1 === preg_match( '/[\x00-\x1F<>]/', $line ) || mb_strlen( $line ) > 120 || ! str_ends_with( $line, '（MPG03009）。' ) ) : $expected !== $line ) { $said[ $name ] = $line; }
+}
+$check( [] === $said, 'R10 the line stays short and carries no card number, control characters or tags', $said );
 
 // ── L：物流 ─────────────────────────────────────────────────────────────────────────────────────────
 $reset();
@@ -282,10 +309,10 @@ $reset();
 $GLOBALS['nw_http_response'] = $reply( 403, '<html><head><title>403 Forbidden</title></head></html>' );
 $l2     = ( new YSNewebpayLogisticsClient() )->create_shipment( [ 'MerchantOrderNo' => 'YS941T1700000500' ] );
 $l2_log = $logs( 'error' )[0] ?? [];
-$check( [ 'success' => false, 'data' => null, 'message' => 'NewebPay logistics API request failed.', 'status' => 'FAILED' ] === array_diff_key( $l2, [ 'raw' => 1 ] )
+$check( [ 'success' => false, 'data' => null, 'message' => 'NewebPay logistics API request failed.', 'status' => 'FAILED', 'http_status' => 403 ] === array_diff_key( $l2, [ 'raw' => 1 ] )
 	&& 1 === count( $logs() ) && 'newebpay_logistics' === ( $l2_log[1] ?? null ) && str_contains( (string) ( $l2_log[2] ?? '' ), 'createShipment' ) && 403 === ( $l2_log[3]['http_status'] ?? null )
 	&& 'YS941T1700000500' === ( $l2_log[3]['merchant_order_no'] ?? null ) && str_contains( (string) ( $l2_log[3]['raw_head'] ?? '' ), '403 Forbidden' ),
-	'L2 a logistics call turned away leaves one error log; what the caller gets back is the same as before', [ $l2, $logs() ] );
+	'L2 a logistics call turned away leaves one error log; the caller gets back what it got before, and the HTTP status', [ $l2, $logs() ] );
 
 // ── M：付款對帳查不到結果 ────────────────────────────────────────────────────────────────────────────
 $events = static fn ( int $id ): array => array_values( array_filter( Admin::$events, static fn ( array $e ): bool => $id === $e[0] && 'newebpay_query_failed' === $e[1] ) );
@@ -318,6 +345,18 @@ $seed( 956, 'ys_ec_newebpay_atm' );
 $GLOBALS['nw_http_response'] = $reply( 200, $manual_result( [ 'Amt' => 1000, 'TradeNo' => '26122218000000956', 'MerchantOrderNo' => $number( 956 ), 'TradeStatus' => '1', 'PaymentType' => 'VACC' ] ) );
 $m_paid = ( new Reconciler() )->reconcile( O::find( 956 ) );
 $check( Reconciled::ACTION_PAID === $m_paid->get_action() && [] === Admin::$events, 'M 956: an answered query writes no such line', [ $m_paid->get_action(), Admin::$events ] );
+$asked = static function ( int $id, string $gateway, array $result ) use ( $reset, $seed, $reply, $manual_result, $number ): array {
+	$reset();
+	$seed( $id, $gateway );
+	$GLOBALS['nw_http_response'] = $reply( 200, $manual_result( $result + [ 'Amt' => 1000, 'TradeNo' => '26122218000000' . $id, 'MerchantOrderNo' => $number( $id ) ] ) );
+	$answer = ( new Reconciler() )->reconcile( O::find( $id ) );
+	return [ $answer->get_action(), $answer->get_detail()?->to_array() ?? [] ];
+};
+[ $m_card, $m_card_detail ]       = $asked( 957, 'ys_ec_newebpay_credit', [ 'TradeStatus' => '1' ] );
+[ $m_declined, $m_declined_detail ] = $asked( 958, 'ys_ec_newebpay_credit', [ 'TradeStatus' => '2' ] );
+[ , $m_barcode_detail ]           = $asked( 959, 'ys_ec_newebpay_barcode', [ 'TradeStatus' => '0', 'PaymentType' => 'BARCODE' ] );
+$check( Reconciled::ACTION_PAID === $m_card && '115468' === ( $m_card_detail['auth_code'] ?? null ) && Reconciled::ACTION_FAILED === $m_declined && '' === (string) ( $m_declined_detail['auth_code'] ?? '' ) && '1111' === ( $m_declined_detail['card_4no'] ?? null )
+	&& ! in_array( $m_barcode_detail['payment_type'] ?? '', [ '', 'cvs_code' ], true ), 'M 957-959: a query follows the same rules: the authorization code only with a payment, and a barcode is not a CVS code', [ $m_card, $m_card_detail, $m_declined, $m_declined_detail, $m_barcode_detail ] );
 
 echo "SUMMARY pass={$pass} fail={$fail}\n";
 exit( $fail > 0 ? 1 : 0 );

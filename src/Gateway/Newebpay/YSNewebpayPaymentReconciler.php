@@ -167,7 +167,8 @@ final class YSNewebpayPaymentReconciler implements YSPaymentReconcilerInterface 
 			'gateway_trade_no'   => $trade_no,
 			'card_4no'           => YSNewebpayClient::extract_result_value( $payload, 'Card4No' ),
 			'card_6no'           => YSNewebpayClient::extract_result_value( $payload, 'Card6No' ),
-			'auth_code'          => YSNewebpayClient::extract_result_value( $payload, 'Auth' ),
+			// 沒有付款成功就沒有授權碼：YS CART 的感謝頁有值就會列出來。
+			'auth_code'          => YSNewebpayPayCode::is_trade_paid( $payload ) ? YSNewebpayClient::extract_result_value( $payload, 'Auth' ) : '',
 			'pay_no'             => YSNewebpayPayCode::pay_no( $payload ),
 			'bank_type'          => YSNewebpayPayCode::bank_code( $payload ),
 			'expire_date'        => YSNewebpayPayCode::expire_at( $payload ),
@@ -191,7 +192,8 @@ final class YSNewebpayPaymentReconciler implements YSPaymentReconcilerInterface 
 		return match ( $payment_type ) {
 			'CREDIT', 'WEBATM' => str_contains( $gateway_id, 'installment' ) ? 'credit_inst' : 'credit_card',
 			'VACC'            => 'atm',
-			'CVS', 'BARCODE'  => 'cvs_code',
+			'CVS'             => 'cvs_code',
+			'BARCODE'         => YSNewebpayPayCode::barcode_payment_type(),
 			'LINEPAY'         => 'line_pay',
 			'APPLEPAY'        => 'apple_pay',
 			default           => '',

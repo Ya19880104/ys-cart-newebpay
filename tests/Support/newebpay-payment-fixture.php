@@ -13,6 +13,7 @@
  *   $thankyou 這張單的感謝頁網址；$moves 這張單轉過幾次狀態。
  * wp_remote_post 的回應放在 $GLOBALS['nw_http_response']：陣列、WP_Error，或收 ( 網址, 參數 ) 的 Closure。
  * REST 網址的前段可用 $GLOBALS['nw_rest_root'] 換掉。
+ * add_filter()／add_action() 掛的東西照優先順序真的呼叫；什麼都沒掛時和 YS CART 夾具的替身一樣（濾鏡原樣回傳）。
  */
 
 $opts   = getopt( '', [ 'core:', 'root:' ] );
@@ -100,6 +101,19 @@ $seam(
 		. "\n\t\tpublic static function log_order_event_once( int \$id, string \$action, string \$key, array \$data = [] ): bool { if ( isset( self::\$once[ \$id ][ \$key ] ) ) { return true; } self::\$once[ \$id ][ \$key ] = true; self::\$events[] = [ \$id, \$action, \$data ]; return true; }",
 	'order event once'
 );
+// YS CART 夾具的濾鏡是空的、付款明細替身不寫純量欄位；這兩件會影響重付要不要開放，照產品補上。
+$seam( 'function apply_filters( string $name, mixed $value, mixed ...$args ): mixed { unset( $name, $args ); return $value; }',
+	'function apply_filters( string $name, mixed $value, mixed ...$args ): mixed { foreach ( \nw_hooks_of( $name ) as [ $nw_cb, $nw_n ] ) { $value = $nw_cb( ...array_slice( [ $value, ...$args ], 0, $nw_n ) ); } return $value; }', 'filters' );
+$seam( 'if ( is_callable( $cb ) ) { $cb( ...$args ); } }',
+	'if ( is_callable( $cb ) ) { $cb( ...$args ); } foreach ( \nw_hooks_of( $name ) as [ $nw_cb, $nw_n ] ) { $nw_cb( ...array_slice( $args, 0, $nw_n ) ); } }', 'actions' );
+$seam( 'unset( $guard, $columns, $expected_values, $db, $fence, $idle, $compare );',
+	'unset( $guard, $expected_values, $db, $fence, $idle, $compare ); if ( "" === (string) ( $columns["gateway_trade_no"] ?? "" ) ) { unset( $columns["gateway_trade_no"] ); }', 'store columns' );
+$seam( '$next = $mutator( $detail, $attempt, $decision, (object) $row );',
+	'$nw_trade = (string) ( $row["gateway_trade_no"] ?? "" ); if ( isset( $columns["gateway_trade_no"] ) && "" !== $nw_trade && $nw_trade !== (string) $columns["gateway_trade_no"] ) { return YSPaymentDetailResult::make( YSPaymentDetailResult::ABORTED, self::SCALAR_CONFLICT ); }'
+		. ' $next = $mutator( $detail, $attempt, $decision, (object) $row );', 'store trade owner' );
+$seam( 'if ( $next === $detail ) {',
+	'if ( $next === $detail && [] === array_diff_assoc( array_map( "strval", $columns ), array_map( "strval", array_intersect_key( $row, $columns ) ) ) ) {', 'store no-op' );
+$seam( '++self::$writes;', 'foreach ( $columns as $nw_c => $nw_cv ) { YSOrder::$rows[ $id ][ $nw_c ] = (string) $nw_cv; } ++self::$writes;', 'store column write' );
 eval( '?>' . $fixture );
 require_once $core . '/tests/Support/src-autoload.php';
 require_once p_src( 'Utils/YSPriceHelper.php' );
@@ -120,10 +134,23 @@ spl_autoload_register( static function ( string $class ) use ( $plugin ): void {
 defined( 'AUTH_KEY' ) || define( 'AUTH_KEY', 'v1120-test-auth-key-not-a-secret' );
 preg_match( "/define\( 'YS_ECOMMERCE_VERSION', '([^']+)' \)/", (string) file_get_contents( $core . '/ys-cart.php' ), $version );
 defined( 'YS_ECOMMERCE_VERSION' ) || define( 'YS_ECOMMERCE_VERSION', $version[1] ?? '0' );
+preg_match( "/define\( 'YS_CART_NEWEBPAY_VERSION', '([^']+)' \)/", (string) file_get_contents( $plugin . '/ys-cart-newebpay.php' ), $version );
+define( 'YS_CART_NEWEBPAY_VERSION', $version[1] ?? '' );
+define( 'YS_CART_NEWEBPAY_DIR', $plugin . '/' );
+define( 'YS_CART_NEWEBPAY_BASENAME', 'ys-cart-newebpay/ys-cart-newebpay.php' );
 
 if ( ! function_exists( 'esc_attr' ) ) {
 	function esc_attr( mixed $text ): string { return esc_html( $text ); }
 }
+/** add_filter()／add_action() 掛在這個名稱上的東西，照優先順序。 @return list<array{0:callable,1:int}> */
+function nw_hooks_of( string $name ): array {
+	$hooks = $GLOBALS['nw_hooks'][ $name ] ?? [];
+	ksort( $hooks );
+	return array_merge( ...array_values( $hooks ) );
+}
+function add_filter( string $name, callable $callback, int $priority = 10, int $accepted = 1 ): bool { $GLOBALS['nw_hooks'][ $name ][ $priority ][] = [ $callback, $accepted ]; return true; }
+function add_action( string $name, callable $callback, int $priority = 10, int $accepted = 1 ): bool { return add_filter( $name, $callback, $priority, $accepted ); }
+function has_action( string $name, mixed $callback = false ): bool { return [] !== nw_hooks_of( $name ); }
 function absint( mixed $value ): int { return abs( (int) $value ); }
 function wp_generate_uuid4(): string { return '00000000-0000-4000-8000-' . str_pad( (string) ( $GLOBALS['nw_uuid'] = ( $GLOBALS['nw_uuid'] ?? 0 ) + 1 ), 12, '0', STR_PAD_LEFT ); }
 function is_email( mixed $value ): bool { return is_string( $value ) && str_contains( $value, '@' ); }
@@ -180,7 +207,7 @@ $reset = static function () use ( &$hooks ): void {
 	$GLOBALS['nw_index'] = [];
 	$GLOBALS['nw_http']  = [];
 	$GLOBALS['p_actions'] = [ 'ys_newebpay_payment_status_changed' => static function ( ...$args ) use ( &$hooks ): void { $hooks[] = $args; } ];
-	foreach ( [ 'test_mode' => '1', 'merchant_id' => NW_MID, 'hash_key' => NW_KEY, 'hash_iv' => NW_IV ] as $key => $value ) {
+	foreach ( [ 'enabled' => '1', 'test_mode' => '1', 'merchant_id' => NW_MID, 'hash_key' => NW_KEY, 'hash_iv' => NW_IV ] as $key => $value ) {
 		\YangSheep\Ecommerce\YSEcommerce::$settings[ 'ys_ec_newebpay_' . $key ] = $value;
 	}
 };
