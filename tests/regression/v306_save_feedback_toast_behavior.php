@@ -8,6 +8,8 @@
  *   - 存檔失敗（saved=0）：一個浮出通知（danger、原本的錯誤文字、網址鍵 saved），表單裡、第一個欄位之前一行紅字（role="alert"），
  *     沒有帶框提示、沒有「設定已儲存。」。
  *   - 沒有存檔結果：什麼都不出。
+ * 1.1.4：打開的付款方式沒有加進「金流設置」的結帳顯示清單時（ys_newebpay_list_failed=1），「設定已儲存。」之外，卡片最上面多一行
+ * 灰字（role="alert"）加「前往金流設置」連結；存檔失敗、別的分頁、沒有存檔結果時不出。沒有原位一行字的核心用帶框的 warning。
  * 核心沒有這兩個方法時（3.0.0～3.0.2）照舊：成功是帶框的 success、失敗是帶框的 danger，沒有浮出通知節點與紅字。
  * 舊版後台（V3 核心但重做頁判斷為假，舊樣板）的存檔失敗也照舊是帶框的 danger：舊樣板沒有印紅字的位置。
  * 供應商管理頁上「藍新設定已儲存，藍新已停用。」同樣規則：核心有浮出通知就只交給它（網址鍵 ys_ec_newebpay_disabled，
@@ -26,6 +28,8 @@ const SAVED_TEXT    = '設定已儲存。';
 const API_FAILURE   = '未能儲存藍新啟用狀態，這次的 API 設定都沒有儲存。請重新載入本頁後再試。';
 const METHOD_FAILURE = '未能儲存藍新付款或物流方式。請重新載入本頁後再試。';
 const DISABLED_TEXT = '藍新設定已儲存，藍新已停用。';
+const LIST_TEXT     = '這次打開的付款方式沒有加進金流設置的結帳顯示清單：讀取或寫入這份清單時出錯。請到金流設置確認要在結帳頁顯示的付款方式都已打開。';
+const LIST_LINK     = '前往金流設置';
 
 $root = dirname( __DIR__, 2 );
 
@@ -314,6 +318,35 @@ foreach ( $cores as $core_label => [ $core, $central ] ) {
 		foreach ( $mutants( $html, $as_central, $expect, $message ) as $mutant => $broken ) {
 			$check( "{$core_label} {$case_label}: mutant '{$mutant}' is caught", $broken !== $html && [] !== $problems( $broken, $as_central, $expect, $message, $query, $first_field ) );
 		}
+	}
+
+	// 結帳清單沒加進去的一行提示：[ 分頁, 存檔參數, 要不要出, 樣板, 第一個欄位 ]。
+	foreach ( [
+		'payment'                       => [ 'payment', [ 'saved' => '1' ], true, 'kh', 'ys_ec_newebpay_credit_enabled' ],
+		'installment'                   => [ 'installment', [ 'saved' => '1' ], true, 'kh', 'ys_ec_newebpay_installment_enabled' ],
+		'old admin page payment'        => [ 'payment', [ 'saved' => '1' ], true, 'v3-legacy', 'ys_ec_newebpay_credit_enabled' ],
+		'payment save failed'           => [ 'payment', [ 'saved' => '0' ], false, 'kh', '' ],
+		'payment without a save result' => [ 'payment', [], false, 'kh', '' ],
+		'other tab'                     => [ 'api', [ 'saved' => '1' ], false, 'kh', '' ],
+	] as $label => [ $tab, $get, $shown, $mode, $first ] ) {
+		$html = $render( $core, [ 'id' => 'v306-list-' . $tab, 'settings' => $base['payment-configured'], 'get' => [ 'tab' => $tab, 'ys_newebpay_list_failed' => '1' ] + $get ], $mode );
+		$x    = $xpath( $html );
+		$hits = $x->query( '//*[contains(normalize-space(.),"' . LIST_TEXT . '") and not(*[contains(normalize-space(.),"' . LIST_TEXT . '")])]' );
+		if ( ! $shown ) {
+			$check( "{$core_label} checkout list note, {$label}: not printed", 0 === $hits->length );
+			continue;
+		}
+		$node = $hits->item( 0 );
+		$link = $x->query( '//a[contains(@href,"page=ys-ec-payment-setup")]' );
+		$ok   = 1 === $hits->length && 1 === $link->length && LIST_LINK === $text( $link->item( 0 ) )
+			&& 0 !== $x->query( 'following::input[@name="' . $first . '"]', $node )->length && 0 === $x->query( 'preceding::input[@name="' . $first . '"]', $node )->length
+			&& 1 === substr_count( $html, SAVED_TEXT );
+		if ( $central && 'kh' === $mode ) {
+			$ok = $ok && str_contains( ' ' . $node->getAttribute( 'class' ) . ' ', ' ysca-notice-line text-body-secondary ' ) && 'alert' === $node->getAttribute( 'role' )
+				&& 0 !== $x->query( 'ancestor::form', $node )->length && 0 === $x->query( '//*[' . $has_class( 'ysca-notice--warning' ) . ']' )->length;
+		}
+		$check( "{$core_label} checkout list note, {$label}: one line with a link to the payment setup page, next to the saved result", $ok,
+			sprintf( 'notes=%d links=%d class=%s', $hits->length, $link->length, $node instanceof DOMElement ? $node->getAttribute( 'class' ) : '' ) );
 	}
 
 	// 供應商管理頁的「已停用」通知。

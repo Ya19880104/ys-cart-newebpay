@@ -420,7 +420,7 @@ final class YSNewebpayLogisticsClient {
 			return [
 				'success'     => false,
 				'data'        => null,
-				'message'     => 'NewebPay logistics settings are incomplete.',
+				'message'     => YSNewebpayHttp::NOT_CONFIGURED,
 				'status'      => 'CONFIG_ERROR',
 				'http_status' => 0,
 				'raw'         => null,
@@ -434,7 +434,7 @@ final class YSNewebpayLogisticsClient {
 			return [
 				'success'     => false,
 				'data'        => null,
-				'message'     => $response->get_error_message(),
+				'message'     => YSNewebpayHttp::connection_error( $response->get_error_message() ),
 				'status'      => 'HTTP_ERROR',
 				'http_status' => 0,
 				'raw'         => null,
@@ -483,7 +483,7 @@ final class YSNewebpayLogisticsClient {
 		return [
 			'success'     => $success,
 			'data'        => $data,
-			'message'     => $success ? '' : ( '' !== $message ? $message : 'NewebPay logistics API request failed.' ),
+			'message'     => $success ? '' : ( '' !== $message ? $message : YSNewebpayHttp::unexplained( $this->last_http_status, $status ) ),
 			'status'      => '' !== $status ? $status : ( $success ? 'SUCCESS' : 'FAILED' ),
 			'http_status' => $this->last_http_status,
 			'raw'         => $raw,

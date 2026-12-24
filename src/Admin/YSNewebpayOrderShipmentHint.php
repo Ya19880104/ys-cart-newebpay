@@ -4,6 +4,7 @@ namespace YangSheep\YSCartNewebpay\Admin;
 
 use YangSheep\Ecommerce\Services\Shipping\YSOrderDestination;
 use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayRecipientName;
+use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayShipmentUnanswered;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -32,7 +33,8 @@ final class YSNewebpayOrderShipmentHint {
 	}
 
 	/**
-	 * YS CART 的 ys_ec_shipment_failure_reason（「上次建立物流單失敗：」後面那句）：送出前就擋下的，只留原因本身。
+	 * YS CART 的 ys_ec_shipment_failure_reason（「上次建立物流單失敗：」後面那句）：送出前就擋下的，只留原因本身；
+	 * 1.1.3 以前寫進建單紀錄的英文換成中文，並寫出下一步。
 	 *
 	 * @param mixed $reason
 	 * @param mixed $order_id
@@ -40,11 +42,15 @@ final class YSNewebpayOrderShipmentHint {
 	 * @return mixed
 	 */
 	public static function failure_reason( $reason, $order_id = 0, $attempt = null ) {
+		if ( ! is_string( $reason ) || ! is_object( $attempt ) || 'newebpay' !== (string) ( $attempt->provider ?? '' ) ) {
+			return $reason;
+		}
 		$prefix = '前置驗證未通過：';
-		if ( is_string( $reason ) && is_object( $attempt ) && 'newebpay' === (string) ( $attempt->provider ?? '' ) && str_starts_with( $reason, $prefix ) ) {
+		if ( str_starts_with( $reason, $prefix ) ) {
 			return substr( $reason, strlen( $prefix ) );
 		}
+		$told = YSNewebpayShipmentUnanswered::from_old_note( (string) ( $attempt->note ?? '' ) );
 
-		return $reason;
+		return '' !== $told ? $told : $reason;
 	}
 }

@@ -2,7 +2,7 @@
 
 Standalone NewebPay provider plugin for YS CART.
 
-Current version: **1.1.3**. Bundled YS Plugin Hub Client: **2.0.7**.
+Current version: **1.1.4**. Bundled YS Plugin Hub Client: **2.0.7**.
 
 > **多站共用同一組藍新商店代號時，請為每站設定不同的金流編號前綴。**
 > 搭配 YS CART 3.0.6 起：送給藍新的商店訂單編號是「金流編號前綴＋訂單編號」，例如前綴 `A1`、訂單編號 `EC20261216001` 送出 `A1EC20261216001`；同一張訂單之後再另送付款時依序加 `S1`、`S2`。前綴在 YS CART 設定的「金流編號前綴」，限 4 碼大寫英文字母或數字，可以留空；已送出的付款仍用原編號接收通知、查詢與退款。組出來的編號超過 30 字時，這一筆改用舊格式 `YS{訂單ID}T{秒}`。
@@ -71,7 +71,8 @@ YS CART 各 tag 以 `git grep` 核對（「有」＝該 tag 的原始碼裡有�
 下列 YS CART 介面有就用、沒有就走退路，都不影響最低版本 3.0.2：
 
 - `YSPaymentLateSuccess`（YS CART 3.0.5 起才有）：有時，信用卡、分期、LINE Pay、Apple Pay 的顧客沒付款就離開，15 分鐘後可以重新付款；藍新已收到款但沒有入帳的付款會留下 YS CART 讀得到的紀錄，不再開放重新付款，店家信由 YS CART 寄（action `ys_ec_payment_late_success_recorded`，同一筆只寄一次）。沒有時，照 1.1.2 的做法，要等訂單關閉，店家信由外掛自己寄。
-- filter `ys_ec_shipping_merchant_trade_no`（`YSShippingDispatchAuthority::MERCHANT_TRADE_NO_FILTER`，YS CART 3.0.2.1.6 起）：先付款、到超商只取貨的訂單，物流單送付款時的商店訂單編號（藍新《物流服務技術串接手冊》：金流訂單成立後才建立物流單；編號不同時藍新回 1107）。沒有時，這類訂單在送出前擋下，請先更新 YS CART；貨到付款的訂單照常建單。
+- filter `ys_ec_shipping_merchant_trade_no`（`YSShippingDispatchAuthority::MERCHANT_TRADE_NO_FILTER`，YS CART 3.0.2.1.6 起）：先付款、到超商只取貨的訂單，物流單送付款時的商店訂單編號（藍新《物流服務技術串接手冊》：金流訂單成立後才建立物流單；編號不同時藍新回 1107）。沒有時，這類訂單在送出前擋下，請先更新 YS CART。貨到付款的訂單，上一次沒有收到藍新的回覆時，再建立會先用上一次的編號向藍新查，已經建好就接回，沒有才用同一個編號送出；沒有這個 filter 時接不回來，藍新已經有時不建立第二張，請先更新 YS CART。
+- `YSProviderFirstEnable::open_unwritten()`：YS CART 3.0.6 起才有。有時，「金流設置」那一列連付款方式自己的開關一起看，關著的藍新付款方式都可以在那裡直接打開；沒有時，還在結帳清單裡（或清單沒存過）卻關著的那一列鎖住，請到藍新設定頁打開。
 - filter `ys_ec_available_payment_gateways` 的運送方式參數、`ys_ec_available_shipping_methods` 的品項與小計參數、`ys_ec_validate_store_selection` 的應付 0 元參數、`ys_ec_shipping_method_setup_note`、閘道的 `get_setup_url()`：YS CART 3.0.6 起才有。有時，選藍新超商取貨只列藍新付款與有勾選這一種的貨到付款，配不上的運送方式不列，後台附上連結。沒有時，結帳頁的清單照舊。
 - `YSPaymentLifecycleService::credit_superseded_payment()`：YS CART 3.0.6 起才有。有時，先前送出的藍新付款付款成功會自動入帳（訂單還在等付款的記成已付款，已關單而沒收過款的恢復成已付款）；沒有時，照 1.1.1 記錄並寄信請店家核對，設定頁顯示一行灰字，說明自動入帳需要 YS CART 3.0.6 以上。
 - `YSInboundPermission::check_failed_verification()`：v3.0.2 有（`src/Security/YSInboundPermission.php` :96）。沒有時，付款導回、物流貨態通知與選店回呼維持驗章前計數；付款通知由外掛自己檢查，只計驗章失敗。

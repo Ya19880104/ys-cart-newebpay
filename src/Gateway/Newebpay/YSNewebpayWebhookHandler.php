@@ -6,6 +6,8 @@ use YangSheep\Ecommerce\Admin\YSOrderAdmin;
 use YangSheep\Ecommerce\DTOs\YSPaymentDetailDTO;
 use YangSheep\Ecommerce\Models\YSOrder;
 use YangSheep\Ecommerce\Services\Order\YSOrderStatusSets;
+use YangSheep\Ecommerce\Services\Payment\YSPaymentDetailResult;
+use YangSheep\Ecommerce\Services\Payment\YSPaymentDetailStore;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentLifecycleService;
 use YangSheep\Ecommerce\Utils\YSLogger;
 
@@ -1130,82 +1132,61 @@ final class YSNewebpayWebhookHandler {
 	}
 
 	/**
-	 * payment_detail 的 CAS mutator 寫入（跨 repo 統一 writer ownership）
+	 * 補寫付款明細，和同一句要寫的欄位。走 YS CART 的 YSPaymentDetailStore::mutate()：讀最新的列、重算、比對沒有變才寫，
+	 * 落敗就重讀重放，付款編號的查找欄同一句更新；SQL 失敗不重試，明細讀不懂時不寫。
 	 *
-	 * fresh read（穿透模型層快取）→ mutator 重算 → 真 CAS（WHERE CAST(payment_detail AS BINARY)=
-	 * CAST(舊 raw AS BINARY)、NULL 用 IS NULL）→ 落敗重讀重放（bounded retry）。同值（位元組相同，
-	 * 或有效 JSON 陣列解碼後相同）＝合法冪等 no-op（同值 UPDATE 回 0 不得誤判競爭）；SQL 失敗（false）不重試。
-	 * 附帶欄位（Core 證實後的付款號碼；沒交給 Core 寫的門市、物流單號）同語句 SET；欄名為程式內常數非外部輸入。
-	 * 附帶欄位可給 Closure：每一輪用最新訂單列決定這一句要寫哪些欄（例如只補還沒記交易編號的付款號碼）。
+	 * 附帶欄位（YS CART 證實後的付款號碼；沒交給它寫的門市、物流單號）可給 Closure：用最新訂單列決定要寫哪些欄
+	 * （例如只補還沒記交易編號的付款號碼）。YS CART 要先知道欄位，所以這裡先讀一次決定；它讀到的那幾欄已經不同時重新決定，最多三次。
 	 *
-	 * mutator 收到最新明細與最新訂單列；回 null＝不寫（付款嘗試已換或已有人寫過），回 'aborted'。
+	 * mutator 收到最新明細與最新訂單列（這幾欄加 gateway_id、payment_method）；回 null＝不寫（付款嘗試已換或已有人寫過），回 'aborted'。
 	 *
 	 * @param array<string,string>|\Closure(object):array<string,string> $also_fields
 	 * @return string 'written'（已寫或同值）｜'aborted'（mutator 拒寫）｜'failed'（找不到單、SQL 失敗或競爭用盡）
 	 */
 	private static function cas_update_payment_detail( int $order_id, callable $mutator, array|\Closure $also_fields = [] ): string {
-		global $wpdb;
-		$table = $wpdb->prefix . 'ys_ec_orders';
 		for ( $i = 0; $i < 3; $i++ ) {
 			if ( is_callable( [ YSOrder::class, 'forget' ] ) ) {
 				YSOrder::forget( $order_id );
 			}
-			$fresh = YSOrder::find( $order_id );
-			if ( ! $fresh ) {
+			$order = YSOrder::find( $order_id );
+			if ( ! $order ) {
 				return self::CAS_FAILED;
 			}
-			$old_raw            = $fresh->payment_detail;
-			$detail             = json_decode( (string) ( $old_raw ?? '{}' ), true );
-			$old_is_valid_array = null !== $old_raw && JSON_ERROR_NONE === json_last_error() && is_array( $detail );
-			if ( ! is_array( $detail ) ) {
-				$detail = [];
+			$columns = $also_fields instanceof \Closure ? $also_fields( $order ) : $also_fields;
+			$seen    = [];
+			foreach ( array_keys( $columns ) as $column ) {
+				$seen[ $column ] = (string) ( $order->{$column} ?? '' );
 			}
-			$mutated = $mutator( $detail, $fresh );
-			if ( null === $mutated ) {
-				return self::CAS_ABORTED;
-			}
-			$columns    = $also_fields instanceof \Closure ? $also_fields( $fresh ) : $also_fields;
-			$new_raw    = wp_json_encode( $mutated );
-			$alsos_same = true;
-			foreach ( $columns as $column => $value ) {
-				if ( (string) ( $fresh->{$column} ?? '' ) !== (string) $value ) {
-					$alsos_same = false;
-					break;
-				}
-			}
-			// MySQL 原生 JSON 讀回的是正規化文字（鍵重排、加空白），與外掛編碼的位元組不同；
-			// 有效 JSON 陣列解碼後相同也算目標值已達。NULL 與無效 JSON 不走這條，仍實際寫成有效 JSON。
-			if ( $alsos_same && ( $new_raw === $old_raw || ( $old_is_valid_array && $mutated === $detail ) ) ) {
-				return self::CAS_WRITTEN; // 目標值已達＝冪等 no-op
-			}
-			$sets   = [ 'payment_detail = %s' ];
-			$values = [ $new_raw ];
-			foreach ( $columns as $column => $value ) {
-				$sets[]   = "`{$column}` = %s";
-				$values[] = (string) $value;
-			}
-			$values[] = $order_id;
-			if ( null === $old_raw ) {
-				$sql = "UPDATE {$table} SET " . implode( ', ', $sets ) . ' WHERE id = %d AND payment_detail IS NULL';
-			} else {
-				// 兩種資料庫都能用的精確比對：MySQL 原生 JSON 欄直接和字串參數比永遠不等（字串被當成 JSON 字串純量），
-				// 兩邊轉成位元組後比的是讀回來的同一段文字；MariaDB 的 JSON 是 LONGTEXT，結果與逐字比相同。
-				$sql      = "UPDATE {$table} SET " . implode( ', ', $sets ) . ' WHERE id = %d AND CAST(payment_detail AS BINARY) = CAST(%s AS BINARY)';
-				$values[] = (string) $old_raw;
-			}
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQL.NotPrepared
-			$updated = $wpdb->query( $wpdb->prepare( $sql, ...$values ) );
-			if ( false === $updated ) {
-				return self::CAS_FAILED; // SQL 失敗（≠CAS 落敗）
-			}
-			if ( 1 === (int) $updated ) {
-				if ( is_callable( [ YSOrder::class, 'forget' ] ) ) {
-					YSOrder::forget( $order_id );
-				}
+			// YS CART 只在說得出舊的交易編號時才換成新的。
+			$old_trade = $seen['gateway_trade_no'] ?? '';
+			$moved     = false;
+			$result    = YSPaymentDetailStore::mutate(
+				$order_id,
+				static function ( array $detail, int $round, &$decision, ?object $row = null ) use ( $mutator, $seen, &$moved ): ?array {
+					unset( $round );
+					foreach ( $seen as $column => $value ) {
+						if ( $value !== (string) ( $row->{$column} ?? '' ) ) {
+							$moved = true;
+							return null;
+						}
+					}
+					return $mutator( $detail, $row );
+				},
+				YSPaymentDetailStore::DEFAULT_MAX_ATTEMPTS,
+				true,
+				$columns,
+				null,
+				[ 'gateway_id', 'payment_method' ],
+				'' === $old_trade ? [] : [ 'gateway_trade_no' => $old_trade ]
+			);
+			if ( $result->is_persisted() ) {
 				return self::CAS_WRITTEN;
 			}
-			// 0 rows＝CAS 落敗（期間被改寫）→ 重讀重放
+			if ( ! $moved && YSPaymentDetailStore::SCALAR_CONFLICT !== $result->get_decision() ) {
+				return YSPaymentDetailResult::ABORTED === $result->get_outcome() ? self::CAS_ABORTED : self::CAS_FAILED;
+			}
 		}
+
 		return self::CAS_FAILED;
 	}
 }

@@ -22,7 +22,14 @@ namespace YangSheep\Ecommerce\Services\Payment {
 			public string $action,
 			public ?YSPaymentDetailDTO $detail = null,
 			public string $status = '',
+			public array $raw = [],
+			public array $observation = [],
 		) {}
+
+		public function with_observation(array $observation): self {
+			$this->observation = $observation;
+			return $this;
+		}
 
 		public static function paid(YSPaymentDetailDTO $detail, string $message, array $data): self {
 			return new self('paid', $detail, 'processing');
@@ -37,7 +44,7 @@ namespace YangSheep\Ecommerce\Services\Payment {
 		}
 
 		public static function failed(YSPaymentDetailDTO $detail, string $target, string $message, array $data): self {
-			return new self('failed', $detail, $target);
+			return new self('failed', $detail, $target, $data);
 		}
 
 		public static function error(string $message, ?YSPaymentDetailDTO $detail, array $data): self {
@@ -143,6 +150,37 @@ namespace {
 		$unpaid = $query(['TradeStatus' => '0']);
 		$expected = 'CREDIT' === $type ? ['hold', ''] : ['offline_pending', 'offline_payment'];
 		$check($type . ' 明示未付維持既有分類', $expected === [$unpaid->action, $unpaid->status]);
+
+		// 沒有付成：YS CART 核對回覆最外層的金額與藍新交易編號，都和訂單相同才收下，訂單才關得掉。
+		foreach (['2' => '付款失敗', '3' => '取消'] as $trade_status => $what) {
+			$not_paid = $query(['TradeStatus' => (string) $trade_status]);
+			$check(
+				$type . ' ' . $what . '：帶上金額請 YS CART 關單',
+				'failed' === $not_paid->action && 'cancelled' === $not_paid->status
+				&& '120' === ($not_paid->raw['TradeAmt'] ?? null) && 120.0 === ($not_paid->detail->fields['paid_amount'] ?? null)
+				&& 'SUCCESS' === ($not_paid->raw['Status'] ?? null)
+			);
+		}
+		foreach ([
+			'訂單總額有小數' => ['total' => 120.4],
+			'交易編號欄還是商店訂單編號' => ['gateway_trade_no' => $result_fields['MerchantOrderNo']],
+		] as $what => $change) {
+			$kept  = clone $order;
+			$order = (object) ($change + (array) $kept);
+			$client->response['data']['Result']['TradeStatus'] = '2';
+			$waiting = $reconciler->reconcile($order);
+			$order   = $kept;
+			$check(
+				$type . ' ' . $what . '：YS CART 不會收，回沒有付款、照等候次數關單',
+				'hold' === $waiting->action && ['return_state' => 'unpaid', 'kind' => 'unpaid'] === $waiting->observation
+			);
+		}
+		$known = $query(['TradeStatus' => '2']);
+		$order->gateway_trade_no = $result_fields['TradeNo'];
+		$same = $reconciler->reconcile($order);
+		unset($order->gateway_trade_no);
+		$check($type . ' 交易編號欄就是藍新交易編號時照常關單', 'failed' === $known->action && 'failed' === $same->action);
+		$client->calls = array_slice($client->calls, 0, 4);
 
 		$cancelled = $query(['TradeStatus' => '3']);
 		$error = $query(['TradeStatus' => '1'], false);

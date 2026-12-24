@@ -8,6 +8,7 @@ use YangSheep\Ecommerce\Services\Shipping\YSShippingDispatchAuthority;
 use YangSheep\Ecommerce\Services\Shipping\YSShippingPipelineService;
 use YangSheep\Ecommerce\Utils\YSLogger;
 use YangSheep\Ecommerce\Models\YSOrder;
+use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayHttp;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayPaymentAttempt;
 use YangSheep\YSCartNewebpay\Logistics\Newebpay\YSNewebpayLogisticsClient;
 
@@ -15,6 +16,9 @@ defined( 'ABSPATH' ) || exit;
 
 if ( ! class_exists( YSNewebpayPaymentAttempt::class, false ) ) {
 	require_once dirname( __DIR__, 2 ) . '/Gateway/Newebpay/YSNewebpayPaymentAttempt.php';
+}
+if ( ! class_exists( YSNewebpayHttp::class, false ) ) {
+	require_once dirname( __DIR__, 2 ) . '/Gateway/Newebpay/YSNewebpayHttp.php';
 }
 if ( ! class_exists( YSNewebpayRecipientName::class, false ) ) {
 	require_once __DIR__ . '/YSNewebpayRecipientName.php';
@@ -28,6 +32,12 @@ if ( ! class_exists( YSNewebpayShipmentRefusal::class, false ) ) {
 if ( ! class_exists( YSNewebpayShipmentAdoption::class, false ) ) {
 	require_once __DIR__ . '/YSNewebpayShipmentAdoption.php';
 }
+if ( ! class_exists( YSNewebpayShipmentHistory::class, false ) ) {
+	require_once __DIR__ . '/YSNewebpayShipmentHistory.php';
+}
+if ( ! class_exists( YSNewebpayShipmentUnanswered::class, false ) ) {
+	require_once __DIR__ . '/YSNewebpayShipmentUnanswered.php';
+}
 
 /**
  * 藍新物流 requester。
@@ -35,7 +45,8 @@ if ( ! class_exists( YSNewebpayShipmentAdoption::class, false ) ) {
  * 三種號碼分開：
  *   - 商店訂單編號（MerchantOrderNo）＝ YS CART 授權落盤的物流特店交易編號 `merchant_trade_no`，
  *     送出前 Core 已把它釘回授權值（YSShippingHandler :1104-1106）；本外掛不再自己編號。
- *     先付款的單，授權時由 YSNewebpayShipmentOrderNumber::for_core() 交出付款時的編號，送出前再核對一次兩個相同。
+ *     授權時由 YSNewebpayShipmentOrderNumber::for_core() 交出要用的編號：先付款的單用付款時的，送出前再核對一次兩個相同；
+ *     貨到付款的單沿用先前送過的，送出前先用它向藍新查一次。
  *   - 供應商物流識別＝藍新回的 TradeNo，存成標籤的 provider_trade_no。
  *   - 寄件／追蹤碼＝LgsNo 或 StorePrintNo，存成 tracking_no。
  * 1.0.13 以前外掛自編 `YSL{訂單ID}T{秒}`，那些舊標籤只有在 provider_trade_no 就是舊號時才能用原號查詢與列印。
@@ -150,13 +161,18 @@ final class YSNewebpayShippingRequester {
 			return [
 				'success' => false,
 				'outcome' => 'provider_failed',
-				'message' => 'NewebPay shipment requires selected CVS store.',
+				'message' => YSNewebpayShipmentUnanswered::NO_STORE,
 			];
+		}
+
+		$order_id = (int) ( $order_data['order_id'] ?? 0 );
+		$earlier  = $is_cod ? $this->earlier_shipment( $params, $order_id ) : null;
+		if ( null !== $earlier ) {
+			return $earlier;
 		}
 
 		$response = $this->client->create_shipment( $params );
 		if ( empty( $response['success'] ) ) {
-			$order_id = (int) ( $order_data['order_id'] ?? 0 );
 			return in_array( (string) ( $response['status'] ?? '' ), YSNewebpayShipmentAdoption::DUPLICATE_CODES, true )
 				? $this->adopt( $params, $response, $order_id )
 				: $this->create_failure( $merchant_order_no, $response, $is_cod ? 0 : $order_id );
@@ -205,6 +221,71 @@ final class YSNewebpayShippingRequester {
 	}
 
 	/**
+	 * 貨到付款再建立：先用先前送過的編號向藍新查。已經建好、是這張訂單的就接回；和訂單對不上的請店家核對，都不建立第二張。
+	 * 先付款的單不用先查：只能用付款的編號，藍新已經有就會擋下。
+	 *
+	 * @param array<string,mixed> $params 這次建單要送出的欄位。
+	 * @return array<string,mixed>|null null＝藍新沒有先前的物流單，可以送出。
+	 */
+	private function earlier_shipment( array $params, int $order_id ): ?array {
+		$numbers = YSNewebpayShipmentHistory::numbers( $order_id );
+		if ( null === $numbers ) {
+			return [ 'success' => false, 'outcome' => 'provider_failed', 'message' => '讀不到這張訂單先前的建單紀錄，沒有送出。請再按一次建立。' ];
+		}
+		$granted = (string) $params['MerchantOrderNo'];
+		$wanted  = YSNewebpayShipmentHistory::reusable( $numbers );
+		foreach ( $numbers as [ $number, $asked ] ) {
+			$answer = $this->client->query_shipment( [ 'MerchantOrderNo' => $number, 'TimeStamp' => (string) time() ] );
+			// 沒有填 API 設定時建單也送不出去，由建單寫原因。
+			if ( YSNewebpayShipmentAdoption::not_found( $answer ) || 'CONFIG_ERROR' === (string) ( $answer['status'] ?? '' ) ) {
+				continue;
+			}
+			[ $verdict, $reason ] = YSNewebpayShipmentAdoption::check( $answer, [ 'MerchantOrderNo' => $number ] + $params, '', $order_id );
+			$found  = sprintf( YSNewebpayShipmentHistory::FOUND, $number );
+			$logged = [ 'order_id' => $order_id, 'merchant_order_no' => $number, 'query_code' => (string) ( $answer['status'] ?? '' ), 'query_http_status' => (int) ( $answer['http_status'] ?? 0 ) ];
+			if ( YSNewebpayShipmentAdoption::ADOPT === $verdict ) {
+				if ( $number === $granted ) {
+					YSLogger::info( 'newebpay_shipping', '重新建立前先向藍新查詢，藍新已經有這張物流單，接回這張訂單', $logged );
+					return $this->adopted( $number, (array) $answer['data'], $order_id );
+				}
+				$message = $found . '，內容和這張訂單相同' . match ( true ) {
+					! defined( YSShippingDispatchAuthority::class . '::MERCHANT_TRADE_NO_FILTER' ) => '，沒有另外建立。這個版本的 YS CART 不能接回，請把 YS CART 更新到 3.0.2.1.6 以上，' . YSNewebpayShipmentHistory::REUSE,
+					// 已經請 YS CART 用這個編號，它給的是別的（這張訂單放掉過舊的物流單時）：再按也一樣，請店家核對後另外建立。
+					$number === $wanted => '，但 ' . YSNewebpayShipmentHistory::LOST . '，不能接回。' . YSNewebpayShipmentAdoption::next_step( true ),
+					default             => '，沒有另外建立。' . YSNewebpayShipmentHistory::REUSE,
+				};
+				return $this->not_sent( $message, $logged );
+			}
+			if ( $asked ) {
+				// 請店家核對過了，店家還是要建立。
+				continue;
+			}
+			if ( YSNewebpayShipmentAdoption::REFUSE === $verdict ) {
+				return $this->not_sent( $found . '。' . $reason, $logged );
+			}
+			if ( empty( $answer['success'] ) ) {
+				if ( $number === $granted && $logged['query_http_status'] >= 200 && $logged['query_http_status'] < 300 ) {
+					// 看不出有沒有：送同一個編號，藍新已經有就會擋下，不會多建立一張。
+					continue;
+				}
+				$reason = YSNewebpayShipmentUnanswered::sentence( (string) ( $answer['message'] ?? '' ) );
+			}
+			YSLogger::error( 'newebpay_shipping', '重新建立前先向藍新查詢，沒有得到結果，沒有送出', $logged + [ 'message' => $reason ] );
+			// 沒有帶 outcome：先前那一次還是結果不明，訂單照舊鎖住。
+			return [ 'success' => false, 'message' => $reason ];
+		}
+
+		return null;
+	}
+
+	/** 藍新已經有先前的物流單、這次什麼都沒送：放開訂單，請店家照句子處理。 @param array<string,mixed> $logged @return array<string,mixed> */
+	private function not_sent( string $message, array $logged ): array {
+		YSLogger::error( 'newebpay_shipping', '重新建立前先向藍新查詢，藍新已經有先前的物流單，沒有送出', $logged + [ 'message' => $message ] );
+
+		return [ 'success' => false, 'outcome' => 'provider_failed', 'message' => $message ];
+	}
+
+	/**
 	 * 藍新說這個編號已經有物流單（例如先前那次建好了，回覆沒有收到）：用同一個編號查一次，是這張訂單的就接回來，照建立成功處理。
 	 * 不自動重送建單。
 	 *
@@ -231,12 +312,24 @@ final class YSNewebpayShippingRequester {
 			YSLogger::error( 'newebpay_shipping', '藍新說這個編號已經有物流單，查詢後沒有接回', $logged );
 			return ( YSNewebpayShipmentAdoption::REFUSE === $verdict ? [ 'outcome' => 'provider_failed' ] : [] ) + [
 				'success' => false,
-				'message' => sprintf( '藍新說這個編號已經有物流單。%s', $reason ),
+				'message' => YSNewebpayShipmentHistory::TAKEN . $reason,
 				'raw'     => $response,
 			];
 		}
 
 		YSLogger::info( 'newebpay_shipping', '藍新說這個編號已經有物流單，查詢後接回這張訂單', $logged );
+
+		return $this->adopted( $number, $data, $order_id );
+	}
+
+	/**
+	 * 藍新先前已經建好的物流單接回這張訂單，照建立成功處理。
+	 *
+	 * @param array<string,mixed> $data 藍新查詢的回覆。
+	 * @return array<string,mixed>
+	 */
+	private function adopted( string $number, array $data, int $order_id ): array {
+		$trade = sanitize_text_field( (string) $data['TradeNo'] );
 		if ( is_callable( [ YSOrderAdmin::class, 'log_order_event_once' ] ) ) {
 			YSOrderAdmin::log_order_event_once( $order_id, 'newebpay_shipment_adopted', 'newebpay_shipment_adopted:' . hash( 'sha256', $number . '|' . $trade . '|' . time() ), [
 				'message'  => sprintf( '藍新先前已經建立好這張物流單（藍新交易編號：%s），已接回這張訂單，沒有另外建立。', $trade )
@@ -271,14 +364,14 @@ final class YSNewebpayShippingRequester {
 			return [
 				'success' => false,
 				'outcome' => 'provider_failed',
-				'message' => '藍新 API 設定尚未完成，沒有送出。請到藍新設定頁填寫商店代號、HashKey、HashIV。',
+				'message' => YSNewebpayHttp::NOT_CONFIGURED,
 			];
 		}
 
 		$certain = YSNewebpayShipmentRefusal::is_certain( $response );
 		$result  = [
 			'success' => false,
-			'message' => (string) ( $response['message'] ?? 'NewebPay shipment create failed.' ),
+			'message' => (string) ( $response['message'] ?? '' ),
 			'raw'     => $response,
 		];
 		if ( 200 <= (int) ( $response['http_status'] ?? 0 ) && 300 > (int) $response['http_status'] ) {
@@ -291,7 +384,9 @@ final class YSNewebpayShippingRequester {
 			] );
 		}
 
-		if ( '1107' === $code && $certain ) {
+		if ( ! $certain ) {
+			$result['message'] = YSNewebpayShipmentUnanswered::sentence( $result['message'] );
+		} elseif ( '1107' === $code ) {
 			$result['message'] .= self::unpaid_next_step( $prepaid_order_id );
 		}
 
@@ -340,9 +435,11 @@ final class YSNewebpayShippingRequester {
 		);
 
 		if ( empty( $response['success'] ) ) {
+			$http = (int) ( $response['http_status'] ?? 0 );
 			return [
 				'success' => false,
-				'message' => (string) ( $response['message'] ?? 'NewebPay shipment query failed.' ),
+				// 藍新有正常回覆時是它自己的說明。
+				'message' => (string) ( $response['message'] ?? '' ) . ( $http >= 200 && $http < 300 ? '' : '。請稍後再試。' ),
 				'raw'     => $response,
 			];
 		}

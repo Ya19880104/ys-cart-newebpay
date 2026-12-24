@@ -44,7 +44,7 @@ final class YSNewebpayPaymentReconciler implements YSPaymentReconcilerInterface 
 		// 只查目前付款嘗試綁定的號碼；舊嘗試的號碼不查。
 		$merchant_order_no = YSNewebpayPaymentAttempt::current_number( (int) ( $order->id ?? 0 ), $order, $detail );
 		if ( '' === $merchant_order_no ) {
-			return YSPaymentReconcileResult::unsupported( 'NewebPay merchant order number for the current payment attempt is missing.' );
+			return YSPaymentReconcileResult::unsupported( '這次付款沒有送給藍新的商店訂單編號，沒有查詢。' );
 		}
 
 		$amount = max( 1, (int) round( (float) ( $order->total ?? 0 ) ) );
@@ -52,7 +52,7 @@ final class YSNewebpayPaymentReconciler implements YSPaymentReconcilerInterface 
 		$data   = is_array( $result['data'] ?? null ) ? $result['data'] : [];
 		if ( empty( $result['success'] ) ) {
 			$this->record_query_failure( (int) ( $order->id ?? 0 ), $merchant_order_no, $result, $data );
-			return YSPaymentReconcileResult::error( (string) ( $result['message'] ?? 'NewebPay query failed.' ), null, $data );
+			return YSPaymentReconcileResult::error( (string) ( $result['message'] ?? '向藍新查詢沒有結果。' ), null, $data );
 		}
 		if ( is_callable( [ YSPaymentMerchantTradeNo::class, 'for_issue' ] ) && 'SUCCESS' === strtoupper( (string) ( $data['Status'] ?? '' ) )
 			&& ! hash_equals( $merchant_order_no, YSNewebpayClient::extract_result_value( $data, 'MerchantOrderNo' ) ) ) {
@@ -65,23 +65,44 @@ final class YSNewebpayPaymentReconciler implements YSPaymentReconcilerInterface 
 		$trade_status   = YSNewebpayClient::extract_result_value( $data, 'TradeStatus' );
 
 		if ( 'SUCCESS' === $status && YSNewebpayPayCode::is_trade_paid( $data ) ) {
-			return YSPaymentReconcileResult::paid( $payment_detail, 'NewebPay query confirmed payment.', $data );
+			return YSPaymentReconcileResult::paid( $payment_detail, '向藍新查詢：已付款。', $data );
 		}
 
 		if ( 'SUCCESS' === $status && '0' === (string) $trade_status && $this->is_offline_payment( $order, $data ) ) {
-			return YSPaymentReconcileResult::offline_pending( $payment_detail, 'NewebPay query confirmed offline payment is still pending.', $data );
+			return YSPaymentReconcileResult::offline_pending( $payment_detail, '向藍新查詢：已取號，還沒有繳費。', $data );
 		}
 
 		if ( 'SUCCESS' === $status && in_array( (string) $trade_status, [ '0', '9' ], true ) ) {
-			return YSPaymentReconcileResult::hold( 'NewebPay query found the trade but payment is not complete yet.', $payment_detail, $data );
+			return YSPaymentReconcileResult::hold( '向藍新查詢：有這筆交易，還沒有付款完成。', $payment_detail, $data );
 		}
 
 		if ( 'SUCCESS' === $status && in_array( (string) $trade_status, [ '2', '3' ], true ) ) {
-			$target = '3' === (string) $trade_status ? 'cancelled' : 'failed';
-			return YSPaymentReconcileResult::failed( $payment_detail, $target, 'NewebPay query reported a failed or cancelled trade.', $data );
+			return $this->not_paid( $order, $payment_detail, $data );
 		}
 
-		return YSPaymentReconcileResult::hold( 'NewebPay query returned an unknown trade state.', $payment_detail, $data );
+		return YSPaymentReconcileResult::hold( '向藍新查詢：回覆的交易狀態看不懂。', $payment_detail, $data );
+	}
+
+	/**
+	 * 付款失敗或已取消，請 YS CART 關單。待付款的訂單，YS CART 核對金額（看回覆的最外層，藍新放在 Result 裡）與藍新交易編號都和訂單
+	 * 相同才收下，不收的會一直停在待付款。核對不過的兩種改回「沒有付款」，由 YS CART 照等候次數關單：
+	 *   - 訂單總額有小數，送給藍新的是取整後的金額；
+	 *   - 訂單的交易編號欄還是商店訂單編號（ATM、超商代碼、條碼，以及 1.1.2 以前建立的付款）。
+	 *
+	 * 兩種狀態都回「取消」：期限到了一樣關單；期限內顧客回到本站時，YS CART 會讓訂單留在待付款並開放重新付款，
+	 * 回「失敗」則會馬上關單。
+	 *
+	 * @param array<string,mixed> $data
+	 */
+	private function not_paid( object $order, YSPaymentDetailDTO $payment_detail, array $data ): YSPaymentReconcileResult {
+		$message  = '向藍新查詢：付款失敗或已取消。';
+		$amount   = YSNewebpayClient::extract_result_value( $data, 'Amt' );
+		$trade_no = (string) ( $order->gateway_trade_no ?? '' );
+		if ( (float) $amount !== (float) ( $order->total ?? 0 )
+			|| ! in_array( $trade_no, [ '', YSNewebpayClient::extract_result_value( $data, 'TradeNo' ) ], true ) ) {
+			return YSPaymentReconcileResult::hold( $message, $payment_detail, $data )->with_observation( [ 'return_state' => 'unpaid', 'kind' => 'unpaid' ] );
+		}
+		return YSPaymentReconcileResult::failed( $payment_detail, 'cancelled', $message, [ 'TradeAmt' => $amount ] + $data );
 	}
 
 	/**

@@ -338,7 +338,7 @@ namespace {
 		'notify'          => [ 'newebpay_notify', 300, [ 400, [ 'Status' => 'FAILED', 'Message' => 'Invalid callback.' ] ], [ 200, 'OK' ] ],
 		'return'          => [ 'newebpay_return', 600, [ 302, home_url( '/cart/' ) ], [ 302, home_url( '/thankyou/' ) . '?order=42&key=fixture-key' ] ],
 		'shipping-notify' => [ 'newebpay_shipping_notify', 300, [ 400, 'Invalid callback.' ], [ 200, 'OK' ] ],
-		'store-callback'  => [ 'newebpay_store_callback', 300, [ 400, 'Invalid store callback.' ], [ 400, 'Store selection expired.' ] ],
+		'store-callback'  => [ 'newebpay_store_callback', 300, [ 400, '沒有讀到選擇的門市，請回到結帳頁重新選擇。' ], [ 400, '選擇門市的時間過了，請回到結帳頁重新選擇。' ] ],
 	];
 	$effects = static function ( string $route, int $times ): bool {
 		return match ( $route ) {

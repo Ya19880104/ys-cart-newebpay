@@ -426,12 +426,11 @@ namespace {
 			$core ='/^UPDATE wp_ys_ec_orders SET payment_detail = %s, updated_at = %s((?:, [a-z_]+ = %s)*) WHERE id = %d( AND BINARY status = BINARY %s)?'
 				. ' AND (CAST\( CAST\( payment_detail AS CHAR \) AS BINARY \) = CAST\( %s AS BINARY \)|payment_detail IS NULL)'
 				. '((?: AND (?:BINARY [a-z_]+ = BINARY %s|[a-z_]+ = %s|[a-z_]+ IS NULL))*)$/D';
-			// 外掛回呼自有 CAS：接受 1.0.13 以前的 `payment_detail = %s` 與可攜的 `CAST(payment_detail AS BINARY) = CAST(%s AS BINARY)`，
-			// 兩者在 fixture 語意下相同；在 MySQL 原生 JSON 語意下前者永遠比不中（見 D5::$engine）。
-			$plugin = '/^UPDATE wp_ys_ec_orders SET payment_detail = %s((?:, `[a-z_]+` = %s)*) WHERE id = %d AND (payment_detail = %s|CAST\(payment_detail AS BINARY\) = CAST\(%s AS BINARY\)|payment_detail IS NULL)$/D';
 
 			if ( 1 === preg_match( $core, $q->sql, $m ) ) {
-				D5::$sql[] = 'core_update';
+				// 1.1.4 起外掛回呼補寫的已處理標記也走 YS CART 的寫入（外掛自己組 UPDATE 會落到最後的例外）；從呼叫的函式認出是外掛那一次。
+				$kind      = in_array( 'cas_update_payment_detail', array_column( debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS ), 'function' ), true ) ? 'plugin' : 'core';
+				D5::$sql[] = $kind . '_update';
 				$args = $q->args;
 				$encoded = array_shift( $args );
 				$now = array_shift( $args );
@@ -456,27 +455,10 @@ namespace {
 						$preimages[ $p[3] ] = null;
 					}
 				}
-				return $this->apply( 'core', $id, $raw, $predicate, $status, $preimages, [ 'payment_detail' => $encoded, 'updated_at' => $now ] + $sets );
-			}
-
-			if ( 1 === preg_match( $plugin, $q->sql, $m ) ) {
-				D5::$sql[] = 'plugin_update';
-				$args = $q->args;
-				$encoded = array_shift( $args );
-				preg_match_all( '/`([a-z_]+)`/', $m[1], $set_columns );
-				$sets = [];
-				foreach ( $set_columns[1] as $column ) {
-					$sets[ $column ] = array_shift( $args );
+				if ( 'plugin' === $kind ) {
+					D5::$plugin_predicates[] = $predicate;
 				}
-				$id = (int) array_shift( $args );
-				$predicate = match ( $m[2] ) {
-					'payment_detail IS NULL' => 'null',
-					'payment_detail = %s'    => 'text',
-					default                  => 'binary',
-				};
-				D5::$plugin_predicates[] = $predicate;
-				$raw = 'null' === $predicate ? null : array_shift( $args );
-				return $this->apply( 'plugin', $id, $raw, $predicate, null, [], [ 'payment_detail' => $encoded ] + $sets );
+				return $this->apply( $kind, $id, $raw, $predicate, $status, $preimages, [ 'payment_detail' => $encoded, 'updated_at' => $now ] + $sets );
 			}
 
 			throw new \RuntimeException( '非預期的 query SQL：' . $q->sql );
@@ -2095,8 +2077,10 @@ namespace {
 			&& 1 === preg_match( "/YSPaymentLifecycleService::mark_failed\\([^;]*'failed',\\s*\\\$attempt_guard(?:,\\s*\\\$core_options)?\\s*\\)/s", $handler )
 			&& str_contains( $handler, '$attempt_guard = YSNewebpayPaymentAttempt::guard( $order_id, $merchant_order_no );' );
 		$no_blind = '' !== $process && ! str_contains( $process, 'YSOrder::update(' ) && str_contains( $process, 'YSPaymentDetailStore::mutate(' ) === false
-			&& str_contains( $gateway, 'YSPaymentDetailStore::mutate(' );
-		$check( 'R18 原始碼契約：歸屬與守衛不用時間；三個 lifecycle 都帶守衛；產表單不再 YSOrder::update', $no_time && $guards && $no_blind,
+			&& str_contains( $gateway, 'YSPaymentDetailStore::mutate(' )
+			// 1.1.4：回呼補寫付款明細也走 YS CART 的寫入，不自己組 SQL 改訂單表。
+			&& str_contains( $handler, 'YSPaymentDetailStore::mutate(' ) && ! str_contains( $handler, '$wpdb' );
+		$check( 'R18 原始碼契約：歸屬與守衛不用時間；三個 lifecycle 都帶守衛；產表單不再 YSOrder::update；回呼不自己改訂單表', $no_time && $guards && $no_blind,
 			sprintf( 'no_time=%s guards=%s no_blind=%s', var_export( $no_time, true ), var_export( $guards, true ), var_export( $no_blind, true ) ) );
 	} );
 
@@ -2123,10 +2107,10 @@ namespace {
 			'號碼相撞時第一層分辨不了（另案處理）；號碼不撞時由 R12 的「不認得」擋下。觀察：lifecycle 呼叫 ' . count( D5::$lifecycle ) . ' 次' );
 	} );
 
-	// ── R21 外掛回呼自有 CAS 的資料庫可攜性（MySQL 8.4 原生 JSON 與 MariaDB LONGTEXT；比較語意見 D5::$engine）──
+	// ── R21 外掛回呼補寫付款明細（1.1.4 起走 YS CART 的 YSPaymentDetailStore::mutate()）的資料庫可攜性（MySQL 8.4 原生 JSON 與 MariaDB LONGTEXT；比較語意見 D5::$engine）──
 	$engines = [ 'mysql' => 'MySQL 8.4 原生 JSON', 'mariadb' => 'MariaDB LONGTEXT' ];
 	$cas_method = new \ReflectionMethod( \YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayWebhookHandler::class, 'cas_update_payment_detail' );
-	$cas = static fn( int $id, callable $mutator, array $also = [] ): string => (string) $cas_method->invoke( null, $id, $mutator, $also );
+	$cas = static fn( int $id, callable $mutator, array|\Closure $also = [] ): string => (string) $cas_method->invoke( null, $id, $mutator, $also );
 	$plugin_updates = static fn(): int => count( array_keys( D5::$sql, 'plugin_update', true ) );
 
 	foreach ( $engines as $engine => $engine_label ) {
@@ -2180,27 +2164,27 @@ namespace {
 	} );
 
 	foreach ( $engines as $engine => $engine_label ) {
-		$cell( 'R21d（' . $engine_label . '）payment_detail 是 NULL：走 IS NULL 分支、實際寫成有效 JSON（不被冪等判斷略過）', static function () use ( $check, $engine, $engine_label, $nwp_to_nwp, $cas, $plugin_updates ): void {
+		$cell( 'R21d（' . $engine_label . '）payment_detail 是 NULL：走 IS NULL 分支、寫成有效 JSON', static function () use ( $check, $engine, $engine_label, $nwp_to_nwp, $cas, $plugin_updates ): void {
 			D5::reset();
 			D5::$engine = $engine;
 			$nwp_to_nwp();
 			D5::$orders[ D5::ID ]['payment_detail'] = null;
-			$result = $cas( D5::ID, static fn( array $detail ): array => $detail );
+			$result = $cas( D5::ID, static fn( array $detail ): array => [ '_ys_newebpay_last_status' => 'SUCCESS' ] + $detail );
 			$stored = D5::$orders[ D5::ID ]['payment_detail'];
-			$check( 'R21d（' . $engine_label . '）payment_detail 是 NULL：走 IS NULL 分支、實際寫成有效 JSON（不被冪等判斷略過）', 'written' === $result
-				&& 1 === $plugin_updates() && [ 'null' ] === D5::$plugin_predicates && is_string( $stored ) && [] === json_decode( $stored, true ),
+			$check( 'R21d（' . $engine_label . '）payment_detail 是 NULL：走 IS NULL 分支、寫成有效 JSON', 'written' === $result
+				&& 1 === $plugin_updates() && [ 'null' ] === D5::$plugin_predicates && is_string( $stored ) && [ '_ys_newebpay_last_status' => 'SUCCESS' ] === json_decode( $stored, true ),
 				sprintf( 'result=%s updates=%d stored=%s', $result, $plugin_updates(), json_encode( $stored ) ) );
 		} );
 	}
 
-	$cell( 'R21e（MariaDB LONGTEXT，沒有 json_valid 檢查的舊表）明細不是有效 JSON：實際修復成有效 JSON（不被冪等判斷略過）', static function () use ( $check, $nwp_to_nwp, $cas, $plugin_updates ): void {
+	$cell( 'R21e（MariaDB LONGTEXT，沒有 json_valid 檢查的舊表）明細不是有效 JSON：不寫、原文留著（YS CART 的寫入不清掉讀不懂的付款紀錄）', static function () use ( $check, $nwp_to_nwp, $cas, $plugin_updates ): void {
 		D5::reset();
 		D5::$engine = 'mariadb';
 		$nwp_to_nwp();
 		D5::$orders[ D5::ID ]['payment_detail'] = '{broken-json';
 		$result = $cas( D5::ID, static fn( array $detail ): array => $detail );
-		$check( 'R21e（MariaDB LONGTEXT，沒有 json_valid 檢查的舊表）明細不是有效 JSON：實際修復成有效 JSON（不被冪等判斷略過）', 'written' === $result
-			&& 1 === $plugin_updates() && '[]' === D5::$orders[ D5::ID ]['payment_detail'],
+		$check( 'R21e（MariaDB LONGTEXT，沒有 json_valid 檢查的舊表）明細不是有效 JSON：不寫、原文留著（YS CART 的寫入不清掉讀不懂的付款紀錄）', 'failed' === $result
+			&& 0 === $plugin_updates() && '{broken-json' === D5::$orders[ D5::ID ]['payment_detail'],
 			sprintf( 'result=%s stored=%s', $result, json_encode( D5::$orders[ D5::ID ]['payment_detail'] ) ) );
 	} );
 
@@ -2228,7 +2212,7 @@ namespace {
 			sprintf( 'result=%s updates=%d', $result, $plugin_updates() ) );
 	} );
 
-	$cell( 'R21g SQL 失敗立即中止（不重試、資料不變）；連續競爭最多試三次', static function () use ( $check, $nwp_to_nwp, $cas, $plugin_updates ): void {
+	$cell( 'R21g SQL 失敗立即中止（不重試、資料不變）；連續競爭最多試五次（YS CART 的上限）', static function () use ( $check, $nwp_to_nwp, $cas, $plugin_updates ): void {
 		$mark = static function ( array $detail ): array {
 			$detail['_ys_newebpay_last_status'] = 'SUCCESS';
 			return $detail;
@@ -2253,9 +2237,51 @@ namespace {
 			return null;
 		};
 		$exhausted = $cas( D5::ID, $mark );
-		$exhausted_ok = 'failed' === $exhausted && 3 === $plugin_updates();
-		$check( 'R21g SQL 失敗立即中止（不重試、資料不變）；連續競爭最多試三次', $sql_false_ok && $exhausted_ok,
+		$exhausted_ok = 'failed' === $exhausted && 5 === $plugin_updates();
+		$check( 'R21g SQL 失敗立即中止（不重試、資料不變）；連續競爭最多試五次（YS CART 的上限）', $sql_false_ok && $exhausted_ok,
 			sprintf( 'sql_false=%s exhausted=%s updates=%d', $sql_false, $exhausted, $plugin_updates() ) );
+	} );
+
+	$cell( 'R21h 只補空白的欄位：決定要寫哪些之後別人先填了，不蓋掉別人的，其他空白的照補；已有的藍新交易編號照這份通知換掉', static function () use ( $check, $nwp_to_nwp, $cas ): void {
+		D5::reset();
+		$nwp_to_nwp();
+		D5::$orders[ D5::ID ] = [ 'cvs_store_id' => '', 'cvs_store_name' => '', 'gateway_trade_no' => D5::NEW ] + D5::$orders[ D5::ID ];
+		$fill = static function ( object $row ): array {
+			$columns = [ 'gateway_trade_no' => 'NWP000500' ];
+			foreach ( [ 'cvs_store_id' => 'ST-N', 'cvs_store_name' => '門市N' ] as $column => $value ) {
+				if ( '' === (string) ( $row->{$column} ?? '' ) ) {
+					$columns[ $column ] = $value;
+				}
+			}
+			return $columns;
+		};
+		$mark = static fn( array $detail ): array => [ '_ys_newebpay_last_status' => 'SUCCESS' ] + $detail;
+		D5::$before_core_select = static function (): void {
+			D5::$orders[ D5::ID ]['cvs_store_name'] = '別人先填的';
+		};
+		$result = $cas( D5::ID, $mark, $fill );
+		$row    = D5::$orders[ D5::ID ];
+		$check( 'R21h 只補空白的欄位：決定要寫哪些之後別人先填了，不蓋掉別人的，其他空白的照補；已有的藍新交易編號照這份通知換掉', 'written' === $result && 'ST-N' === $row['cvs_store_id']
+			&& '別人先填的' === $row['cvs_store_name'] && 'NWP000500' === $row['gateway_trade_no'] && 'SUCCESS' === ( D5::detail( D5::ID )['_ys_newebpay_last_status'] ?? null ),
+			sprintf( 'result=%s row=%s', $result, json_encode( array_intersect_key( $row, [ 'cvs_store_id' => 1, 'cvs_store_name' => 1, 'gateway_trade_no' => 1 ] ), JSON_UNESCAPED_UNICODE ) ) );
+	} );
+
+	$cell( 'R21i 補寫時付款嘗試已經換了：不寫，訂單一個字都沒動', static function () use ( $check, $nwp_to_nwp, $cas ): void {
+		D5::reset();
+		$nwp_to_nwp();
+		$is_current = \YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpayPaymentAttempt::guard( D5::ID, D5::NEW );
+		$mark       = static fn( array $detail, ?object $row = null ): ?array => $is_current( $detail, $row ) ? [ '_ys_newebpay_last_status' => 'SUCCESS' ] + $detail : null;
+		D5::$before_core_select = static function (): void {
+			D5::$orders[ D5::ID ]['gateway_id']     = D5::PAYUNI;
+			D5::$orders[ D5::ID ]['payment_method'] = D5::PAYUNI;
+		};
+		$gone   = $cas( D5::ID, $mark );
+		$detail = D5::detail( D5::ID );
+		D5::reset();
+		$nwp_to_nwp();
+		$same = $cas( D5::ID, $mark );
+		$check( 'R21i 補寫時付款嘗試已經換了：不寫，訂單一個字都沒動', 'aborted' === $gone && ! array_key_exists( '_ys_newebpay_last_status', $detail ) && 'written' === $same,
+			sprintf( 'gone=%s same=%s', $gone, $same ) );
 	} );
 
 	// ── R22 退款只送目前付款嘗試的號碼（GatewayBase::process_refund 用 YSNewebpayPaymentAttempt::current_number）──
@@ -2633,7 +2659,7 @@ namespace {
 		// a) 先前那份通知的已處理標記沒寫成（_ys_newebpay_trade_no 不在、狀態訊息空白），門市名稱欄已記、其餘門市欄空白。
 		D5::reset();
 		$nwp_to_nwp( 'processing' );
-		D5::$orders[ D5::ID ] = [ 'cvs_store_id' => '', 'cvs_store_name' => '門市OLD', 'cvs_store_addr' => '' ] + D5::$orders[ D5::ID ];
+		D5::$orders[ D5::ID ] = [ 'cvs_store_id' => '', 'cvs_store_name' => '門市OLD', 'cvs_store_addr' => '', 'tracking_number' => '' ] + D5::$orders[ D5::ID ];
 		D5::put_detail( D5::ID, [
 			'newebpay_payment_type'   => 'PRIOR-TYPE',
 			'newebpay_status_message' => '',

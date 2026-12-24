@@ -62,12 +62,15 @@ $hidden = [ 'action' => 'ys_ec_newebpay_save_settings', 'ys_ec_newebpay_tab' => 
 Form::render( [
 	'action' => admin_url( 'admin-post.php' ),
 	'hidden' => $hidden,
-	'body' => static function () use ( $settings, $hash_key_is_set, $hash_iv_is_set, $nonce_action, $tab, $keys, $field, $toggle, $environment, $notify_url, $return_url, $store_callback_url, $shipping_notify_url, $save_failure, $store_map_notes ): void {
+	'body' => static function () use ( $settings, $hash_key_is_set, $hash_iv_is_set, $nonce_action, $tab, $keys, $field, $toggle, $environment, $notify_url, $return_url, $store_callback_url, $shipping_notify_url, $save_failure, $list_note, $store_map_notes ): void {
 		wp_nonce_field( $nonce_action );
 		Card::open( [ 'title' => YSNewebpaySettings::TABS[ $tab ] ] );
 		Layout::stack_open();
 		if ( '' !== $save_failure ) {
 			Notice::line( [ 'tone' => 'danger', 'text' => $save_failure ] );
+		}
+		if ( [] !== $list_note ) {
+			method_exists( Notice::class, 'line' ) ? Notice::line( $list_note ) : Notice::render( $list_note );
 		}
 		switch ( $tab ) {
 			case 'api':

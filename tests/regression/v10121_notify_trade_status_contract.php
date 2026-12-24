@@ -135,35 +135,8 @@ namespace {
 		public bool $ready = true;
 		public string $last_error = '';
 
-		public function prepare( string $sql, mixed ...$values ): array {
-			return [ $sql, $values ];
-		}
-
-		public function query( array $query ): int|false {
-			[ $sql, $values ] = $query;
-			// 外掛回呼自有 CAS 的比對式是兩種資料庫都能精確比的 CAST(… AS BINARY)（MySQL 原生 JSON 欄直接 = 字串永遠不等）。
-			$pattern = '/^UPDATE fixture_ys_ec_orders SET payment_detail = %s((?:, `[a-z_]+` = %s)*) WHERE id = %d AND CAST\(payment_detail AS BINARY\) = CAST\(%s AS BINARY\)$/D';
-			if ( 1 !== preg_match( $pattern, $sql, $matched ) ) {
-				throw new \RuntimeException( '非預期的訂單明細寫入。' );
-			}
-			preg_match_all( '/`([a-z_]+)`/', $matched[1], $columns );
-			if (
-				count( $values ) !== count( $columns[1] ) + 3
-				|| NewebpayNotifyTest::ORDER_ID !== $values[ count( $values ) - 2 ]
-				|| NewebpayNotifyTest::$order['payment_detail'] !== $values[ count( $values ) - 1 ]
-			) {
-				throw new \RuntimeException( '訂單明細核對失敗。' );
-			}
-			if ( NewebpayNotifyTest::$fail_completion_write && str_contains( $values[0], '"_ys_newebpay_completed_trade_no"' ) ) {
-				NewebpayNotifyTest::$fail_completion_write = false;
-				return false;
-			}
-			NewebpayNotifyTest::$order['payment_detail'] = $values[0];
-			foreach ( $columns[1] as $index => $name ) {
-				NewebpayNotifyTest::$order[ $name ] = $values[ $index + 1 ];
-			}
-			++NewebpayNotifyTest::$detail_writes;
-			return 1;
+		public function query( mixed $query ): never {
+			throw new \RuntimeException( '外掛不自己寫訂單表，付款明細一律交給 YS CART。' );
 		}
 	}
 
@@ -319,6 +292,59 @@ namespace YangSheep\Ecommerce\DTOs {
 namespace YangSheep\Ecommerce\Services\Payment {
 	use \NewebpayNotifyTest as Test;
 	use YangSheep\Ecommerce\DTOs\YSPaymentDetailDTO;
+
+	final class YSPaymentDetailResult {
+		public const UPDATED  = 'updated';
+		public const NO_OP    = 'no_op';
+		public const ABORTED  = 'aborted';
+		public const DB_ERROR = 'db_error';
+
+		public function __construct( private string $outcome, private mixed $decision = null ) {}
+
+		public function is_persisted(): bool {
+			return in_array( $this->outcome, [ self::UPDATED, self::NO_OP ], true );
+		}
+
+		public function get_outcome(): string {
+			return $this->outcome;
+		}
+
+		public function get_decision(): mixed {
+			return $this->decision;
+		}
+	}
+
+	/** 同 YS CART：mutator 收到最新明細與列；已有別的藍新交易編號時，說得出舊值才換；欄位和明細同一次寫。 */
+	final class YSPaymentDetailStore {
+		public const DEFAULT_MAX_ATTEMPTS = 5;
+		public const SCALAR_CONFLICT      = 'scalar_conflict';
+
+		public static function mutate( int $id, callable $mutator, int $max = 5, bool $guard = true, array $columns = [], ?string $status = null, array $compare = [], array $expected = [] ): YSPaymentDetailResult {
+			$trade = (string) Test::$order['gateway_trade_no'];
+			if ( isset( $columns['gateway_trade_no'] ) && ! in_array( $trade, [ '', $columns['gateway_trade_no'], $expected['gateway_trade_no'] ?? '' ], true ) ) {
+				return new YSPaymentDetailResult( YSPaymentDetailResult::ABORTED, self::SCALAR_CONFLICT );
+			}
+			$row = [ 'payment_detail' => Test::$order['payment_detail'] ];
+			foreach ( [ ...array_keys( $columns ), ...$compare ] as $column ) {
+				$row[ $column ] = Test::$order[ $column ];
+			}
+			$decision = null;
+			$next     = $mutator( Test::detail(), 1, $decision, (object) $row );
+			if ( null === $next ) {
+				return new YSPaymentDetailResult( YSPaymentDetailResult::ABORTED, $decision );
+			}
+			if ( $next === Test::detail() && $columns === array_intersect_key( Test::$order, $columns ) ) {
+				return new YSPaymentDetailResult( YSPaymentDetailResult::NO_OP );
+			}
+			if ( Test::$fail_completion_write && isset( $next['_ys_newebpay_completed_trade_no'] ) ) {
+				Test::$fail_completion_write = false;
+				return new YSPaymentDetailResult( YSPaymentDetailResult::DB_ERROR );
+			}
+			Test::$order = [ 'payment_detail' => json_encode( $next, JSON_THROW_ON_ERROR ) ] + $columns + Test::$order;
+			++Test::$detail_writes;
+			return new YSPaymentDetailResult( YSPaymentDetailResult::UPDATED );
+		}
+	}
 
 	final class YSPaymentLifecycleService {
 		/**

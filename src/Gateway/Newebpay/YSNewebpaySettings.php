@@ -9,6 +9,7 @@ use YangSheep\Ecommerce\Admin\Partials\YSAdminTextPartial;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentLifecycleService;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentMerchantTradeNo;
 use YangSheep\Ecommerce\Services\Payment\YSPaymentMethodSwitch;
+use YangSheep\Ecommerce\Core\Provider\YSProviderFirstEnable;
 use YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState;
 use YangSheep\Ecommerce\Services\Checkout\YSCheckoutAllowlistMerge;
 use YangSheep\Ecommerce\Utils\YSCrypto;
@@ -23,6 +24,8 @@ final class YSNewebpaySettings {
 	private const NONCE_ACTION = 'ys_ec_newebpay_save_settings';
 	/** API 分頁關閉藍新並存檔後，導到 YS CART 供應商管理頁時帶的參數（見 handle_save()、render_disabled_notice()）。 */
 	private const DISABLED_NOTICE_ARG = 'ys_ec_newebpay_disabled';
+	/** 打開的付款方式沒有加進結帳顯示清單時，存檔後網址帶的參數（見 handle_save()、checkout_list_note()）。 */
+	private const LIST_FAILED_ARG     = 'ys_newebpay_list_failed';
 	private const PROVIDERS_PAGE      = 'ys-ec-providers';
 	public const PAYMENT_SNAPSHOT_FIELD  = 'ys_ec_newebpay_payment_snapshot';
 	public const SHIPPING_SNAPSHOT_FIELD = 'ys_ec_newebpay_shipping_snapshot';
@@ -234,8 +237,9 @@ final class YSNewebpaySettings {
 	/**
 	 * 這一種付款方式能不能在 YS CART「金流設置」那一列開關。
 	 *
-	 * 那一列只看結帳清單，按下去會同時寫清單與這一種方式自己的開關。單獨關掉、也不在清單裡的，在那裡就打得開；
-	 * 還在清單裡（或清單沒存過＝全部都算在內）卻關著的，那一列會顯示成開著、結帳頁沒有，所以鎖住，請店家到藍新設定頁打開。
+	 * 按下去會同時寫結帳清單與這一種方式自己的開關。YS CART 3.0.6 起，那一列連方式自己的開關一起看，關著的都在那裡打得開；
+	 * 回 false 的話，「打開這些付款方式」那一行也不會列。之前的 YS CART 只看結帳清單：不在清單裡的打得開；還在清單裡
+	 * （或清單沒存過＝全部都算在內）卻關著的，那一列會顯示成開著、結帳頁沒有，所以鎖住，請店家到藍新設定頁打開。
 	 */
 	public static function is_method_switchable( string $method ): bool {
 		if ( self::is_method_enabled( $method ) ) {
@@ -244,6 +248,10 @@ final class YSNewebpaySettings {
 		$method_id = self::METHOD_KEY_TO_ID[ $method ] ?? '';
 		if ( '' === $method_id || ! class_exists( YSPaymentMethodSwitch::class ) || ! self::is_payment_open() ) {
 			return false;
+		}
+		// 看 YS CART 有沒有「打開這些付款方式」的那一支，不比版本字串：它跟「那一列也看方式自己的開關」是同一版加的。
+		if ( method_exists( YSProviderFirstEnable::class, 'open_unwritten' ) ) {
+			return true;
 		}
 
 		return ! YSPaymentMethodSwitch::in_list( YSPaymentMethodSwitch::checkout_list( YSEcommerce::get_instance() ), $method_id );
@@ -346,6 +354,7 @@ final class YSNewebpaySettings {
 		$ec  = YSEcommerce::get_instance();
 		$tab = self::sanitize_tab( isset( $_POST['ys_ec_newebpay_tab'] ) && is_string( $_POST['ys_ec_newebpay_tab'] ) ? wp_unslash( $_POST['ys_ec_newebpay_tab'] ) : 'api' );
 		$saved = true;
+		$list_failed = null;
 
 		switch ( $tab ) {
 			case 'api':
@@ -382,7 +391,7 @@ final class YSNewebpaySettings {
 
 			case 'payment':
 				// 分期開關在另一個表單。交易上限與付款期限目前也沒有表單欄位。
-				$saved = self::save_tab_methods( 'payment', array_diff_key( self::PAYMENT_METHOD_IDS, [ 'inst_enabled' => true ] ) );
+				$saved = self::save_tab_methods( 'payment', array_diff_key( self::PAYMENT_METHOD_IDS, [ 'inst_enabled' => true ] ), $list_failed );
 				break;
 
 			case 'shipping':
@@ -391,7 +400,7 @@ final class YSNewebpaySettings {
 				break;
 
 			case 'installment':
-				$saved = self::save_tab_methods( 'payment', [ 'inst_enabled' => self::PAYMENT_METHOD_IDS['inst_enabled'] ] );
+				$saved = self::save_tab_methods( 'payment', [ 'inst_enabled' => self::PAYMENT_METHOD_IDS['inst_enabled'] ], $list_failed );
 				if ( ! $saved ) {
 					break;
 				}
@@ -414,6 +423,10 @@ final class YSNewebpaySettings {
 			'tab'   => $tab,
 			'saved' => $saved ? '1' : '0',
 		];
+		if ( null !== $list_failed ) {
+			// false＝拿掉：上一次存檔留在網址上的不沿用。
+			$args[ self::LIST_FAILED_ARG ] = $list_failed ? '1' : false;
+		}
 		if ( 'api' === $tab && $saved && ! isset( $_POST[ self::SETTING_KEYS['enabled'] ] ) && self::has_provider_lifecycle() ) {
 			// 這次存檔關閉（或維持關閉）藍新：有供應商生命週期的 YS CART 只為啟用中的供應商註冊設定頁
 			// （YSProviderLifecycleRegistry::enabled_admin_pages()），導回藍新設定頁會是「沒有存取權限」。
@@ -459,6 +472,8 @@ final class YSNewebpaySettings {
 		$return_url          = YSNewebpayCallbackControllerProxy::return_url();
 		$store_callback_url  = rest_url( 'ys-ecommerce/v1/newebpay/store-callback' );
 		$shipping_notify_url = rest_url( 'ys-ecommerce/v1/newebpay/shipping-notify' );
+		// 這次打開的付款方式沒有加進結帳顯示清單時的一行提示，樣板印在分頁最上面；沒有時是空陣列。
+		$list_note           = $saved ? self::checkout_list_note( $tab ) : [];
 		// 顧客開不了門市地圖時留下的原因，樣板印在「物流方式」分頁最上面。
 		$store_map_notes     = 'shipping' === $tab ? YSNewebpayStoreMapCheck::store_notes() : [];
 
@@ -502,6 +517,26 @@ final class YSNewebpaySettings {
 		if ( class_exists( YSAdminApp::class ) ) {
 			YSAdminApp::close();
 		}
+	}
+
+	/**
+	 * 付款方式存成打開了，但沒有加進「金流設置」的結帳顯示清單（清單讀不到、格式不對或寫不進去），結帳頁不會出現：
+	 * 給店家的一行說明與去處，格式是 YSAdminNoticePartial 的參數。不需要提示時回空陣列。
+	 *
+	 * @return array<string,mixed>
+	 */
+	private static function checkout_list_note( string $tab ): array {
+		$flag = isset( $_GET[ self::LIST_FAILED_ARG ] ) && is_string( $_GET[ self::LIST_FAILED_ARG ] ) ? sanitize_key( wp_unslash( $_GET[ self::LIST_FAILED_ARG ] ) ) : '';
+		if ( '1' !== $flag || ! in_array( $tab, [ 'payment', 'installment' ], true ) ) {
+			return [];
+		}
+
+		return [
+			'tone'  => 'warning',
+			'text'  => __( '這次打開的付款方式沒有加進金流設置的結帳顯示清單：讀取或寫入這份清單時出錯。請到金流設置確認要在結帳頁顯示的付款方式都已打開。', 'ys-cart-newebpay' ),
+			'link'  => [ 'text' => __( '前往金流設置', 'ys-cart-newebpay' ), 'href' => admin_url( 'admin.php?page=ys-ec-payment-setup' ) ],
+			'attrs' => [ 'role' => 'alert' ],
+		];
 	}
 
 	/** YS CART 較舊、少了某項功能時的一行灰字。 */
@@ -569,9 +604,15 @@ final class YSNewebpaySettings {
 			|| method_exists( YSProviderLifecycleState::class, 'update_methods_state' );
 	}
 
-	/** @param array<string,string> $method_ids 本分頁的開關對應方式 ID */
-	private static function save_tab_methods( string $domain, array $method_ids ): bool {
+	/**
+	 * @param array<string,string> $method_ids  本分頁的開關對應方式 ID
+	 * @param bool|null            $list_failed 付款：這次打開的方式有沒有哪一種沒加進結帳顯示清單；物流不動它
+	 */
+	private static function save_tab_methods( string $domain, array $method_ids, ?bool &$list_failed = null ): bool {
 		$is_payment = 'payment' === $domain;
+		if ( $is_payment ) {
+			$list_failed = false;
+		}
 		$has_lifecycle = self::has_lifecycle_method_writer();
 		$initial = [];
 		if ( $has_lifecycle ) {
@@ -614,7 +655,7 @@ final class YSNewebpaySettings {
 			return false;
 		}
 		if ( $is_payment ) {
-			self::merge_into_checkout_list( array_keys( array_filter( $changed ) ) );
+			$list_failed = ! self::merge_into_checkout_list( array_keys( array_filter( $changed ) ) );
 			self::remove_from_checkout_list( array_keys( array_diff_key( $changed, array_filter( $changed ) ) ) );
 		}
 		return true;
@@ -647,19 +688,26 @@ final class YSNewebpaySettings {
 		}
 	}
 
-	/** @param list<string> $method_ids */
-	private static function merge_into_checkout_list( array $method_ids ): void {
+	/**
+	 * @param list<string> $method_ids
+	 * @return bool 有哪一種沒加進去（清單讀不到、格式不對、寫不進去）就回 false
+	 */
+	private static function merge_into_checkout_list( array $method_ids ): bool {
 		if ( ! class_exists( YSCheckoutAllowlistMerge::class ) ) {
-			return;
+			return true;
 		}
 
 		$list = 'gateway_enabled_list';
+		$done = true;
 		foreach ( $method_ids as $method_id ) {
 			$result = YSCheckoutAllowlistMerge::merge( $list, $method_id, false );
 			if ( in_array( $result, YSCheckoutAllowlistMerge::FAILURE_RESULTS, true ) ) {
+				$done = false;
 				YSLogger::warning( 'newebpay', '藍新付款方式未能加進結帳顯示清單', [ 'list' => $list, 'method' => $method_id, 'result' => $result ] );
 			}
 		}
+
+		return $done;
 	}
 
 	/** @param array<string,bool> $enabled_by_method 本次提交更動的方式 */

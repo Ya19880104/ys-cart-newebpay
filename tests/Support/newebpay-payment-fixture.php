@@ -2,8 +2,8 @@
 /**
  * 藍新付款測具共用的環境：外掛真碼（用戶端、付款表單、回呼控制器與處理、對帳器）加 YS CART 真的付款生命週期。
  *
- * 訂單表是 YS CART 的 tests/regression/_v26999_payment_settlement_fixture.php（記憶體），另補外掛自己的付款明細 CAS
- * 與付款編號索引兩種 SQL。呼叫端用 --core=<YS CART 根目錄> 指定核心，--root=<外掛根目錄> 指定要測的外掛（沒給就是這一份）。
+ * 訂單表是 YS CART 的 tests/regression/_v26999_payment_settlement_fixture.php（記憶體），另補外掛自己的付款編號索引 SQL。
+ * 呼叫端用 --core=<YS CART 根目錄> 指定核心，--root=<外掛根目錄> 指定要測的外掛（沒給就是這一份）。
  * 沒給 --core 時印 SKIP 並以 0 結束。
  *
  * 給呼叫端的變數：$core、$plugin、$check、$pass、$fail、$reset、$now、$client、$hooks，以及
@@ -101,19 +101,14 @@ $seam(
 		. "\n\t\tpublic static function log_order_event_once( int \$id, string \$action, string \$key, array \$data = [] ): bool { if ( isset( self::\$once[ \$id ][ \$key ] ) ) { return true; } self::\$once[ \$id ][ \$key ] = true; self::\$events[] = [ \$id, \$action, \$data ]; return true; }",
 	'order event once'
 );
-// YS CART 夾具的濾鏡是空的、付款明細替身不寫純量欄位；這兩件會影響重付要不要開放，照產品補上。
+// YS CART 夾具的濾鏡是空的、付款明細替身不寫純量欄位（nw_store_seams()）；這兩件會影響重付要不要開放，照產品補上。
 $seam( 'function apply_filters( string $name, mixed $value, mixed ...$args ): mixed { unset( $name, $args ); return $value; }',
 	'function apply_filters( string $name, mixed $value, mixed ...$args ): mixed { foreach ( \nw_hooks_of( $name ) as [ $nw_cb, $nw_n ] ) { $value = $nw_cb( ...array_slice( [ $value, ...$args ], 0, $nw_n ) ); } return $value; }', 'filters' );
 $seam( 'if ( is_callable( $cb ) ) { $cb( ...$args ); } }',
 	'if ( is_callable( $cb ) ) { $cb( ...$args ); } foreach ( \nw_hooks_of( $name ) as [ $nw_cb, $nw_n ] ) { $nw_cb( ...array_slice( $args, 0, $nw_n ) ); } }', 'actions' );
-$seam( 'unset( $guard, $columns, $expected_values, $db, $fence, $idle, $compare );',
-	'unset( $guard, $expected_values, $db, $fence, $idle, $compare ); if ( "" === (string) ( $columns["gateway_trade_no"] ?? "" ) ) { unset( $columns["gateway_trade_no"] ); }', 'store columns' );
-$seam( '$next = $mutator( $detail, $attempt, $decision, (object) $row );',
-	'$nw_trade = (string) ( $row["gateway_trade_no"] ?? "" ); if ( isset( $columns["gateway_trade_no"] ) && "" !== $nw_trade && $nw_trade !== (string) $columns["gateway_trade_no"] ) { return YSPaymentDetailResult::make( YSPaymentDetailResult::ABORTED, self::SCALAR_CONFLICT ); }'
-		. ' $next = $mutator( $detail, $attempt, $decision, (object) $row );', 'store trade owner' );
-$seam( 'if ( $next === $detail ) {',
-	'if ( $next === $detail && [] === array_diff_assoc( array_map( "strval", $columns ), array_map( "strval", array_intersect_key( $row, $columns ) ) ) ) {', 'store no-op' );
-$seam( '++self::$writes;', 'foreach ( $columns as $nw_c => $nw_cv ) { YSOrder::$rows[ $id ][ $nw_c ] = (string) $nw_cv; } ++self::$writes;', 'store column write' );
+foreach ( nw_store_seams() as [ $search, $replace, $label ] ) {
+	$seam( $search, $replace, $label );
+}
 eval( '?>' . $fixture );
 require_once $core . '/tests/Support/src-autoload.php';
 require_once p_src( 'Utils/YSPriceHelper.php' );

@@ -10,7 +10,8 @@
  *   B 接回：1103／1116 用同一個編號查一次，是這張訂單的就接回；對不上放開訂單；看不懂維持鎖住；不另外送第二次建單。
  *   C 取貨人電子信箱：送顧客的，沒有、格式不對或超過 50 字送店家的。
  *   D 收件人姓名長度：半形算 1、其他算 2，合計最多 10。
- *   E YS CART 沒有編號掛點（3.0.2）：先付款的送出前擋下，寫先更新 YS CART。
+ *   E YS CART 沒有編號掛點（3.0.2）：先付款的送出前擋下，寫先更新 YS CART；貨到付款再按一次時先查上一次的編號，藍新有就不建立第二張。
+ *   F 貨到付款再按一次（1.1.4）：先用上一次的編號查，已經建好就接回，沒有才用同一個編號送；請店家核對過的才換新編號。
  *
  * 用法：php -n … tests/regression/v1130_shipment_paid_order_number_behavior.php --core=<YS CART 根目錄> [--root=<外掛根目錄>]
  * 沒給 --core 時印 SKIP 並以 0 結束。需要 openssl、mbstring。
@@ -90,10 +91,16 @@ spl_autoload_register( static function ( string $class ) use ( $root ): void {
 	}
 } );
 
-/** YS CART 的替身只認得自己的 SQL；補上外掛查物流單的兩句：接回前看藍新交易編號有沒有在用、列印。 */
+/** YS CART 的替身只認得自己的 SQL；補上外掛查物流單的兩句（接回前看藍新交易編號有沒有在用、列印），和查這張訂單建單紀錄的一句。 */
 final class NwWpdb extends M5Wpdb {
-	public bool $used_fails = false;
+	public bool $used_fails     = false;
+	public bool $attempts_fails = false;
 	public function get_results( string $sql ) {
+		if ( 1 === preg_match( "/^SELECT \* FROM wp_ys_ec_shipping_label_attempts WHERE order_id = (\d+) AND provider = '(\w+)' ORDER BY id ASC$/D", $sql, $m ) ) {
+			$this->last_error = $this->attempts_fails ? 'read failed' : '';
+			$rows = array_filter( $this->rows['wp_ys_ec_shipping_label_attempts'], static fn ( array $r ): bool => (int) $m[1] === (int) $r['order_id'] && $m[2] === $r['provider'] );
+			return $this->attempts_fails ? null : array_map( static fn ( array $r ): object => (object) $r, array_values( $rows ) );
+		}
 		$labels = $this->rows['wp_ys_ec_shipping_labels'];
 		$live   = static fn ( array $r ): bool => 0 === (int) ( $r['is_cancelled'] ?? 0 ) && 'cancelled' !== (string) ( $r['status'] ?? '' );
 		if ( 1 === preg_match( "/^SELECT \* FROM wp_ys_ec_shipping_labels WHERE provider = '(\w+)' AND provider_trade_no = '(\w+)' AND \( order_id <> (\d+) OR \( is_cancelled = 0 AND status <> 'cancelled' \) \) LIMIT 1$/D", $sql, $m ) ) {
@@ -210,6 +217,20 @@ $free   = static function (): bool {
 $locked = static fn (): bool => 'indeterminate' === $state() && null !== Authority::active_attempt( 42 );
 $diag   = static fn ( mixed ...$more ): array => [ $more, 'sent' => $GLOBALS['nw_sent'], 'labels' => $labels(), 'state' => $state(), 'log' => array_column( YSLogger::$lines, 'message' ) ];
 
+/** 貨到付款、藍新已經有的那張。 */
+const NW_COD = [ 'TradeType' => 1, 'collectionAmt' => '1000', 'TradeNo' => '26122300000000044' ];
+$none    = $refused( '1109', '查無物流訂單資料' );
+$calls   = static fn (): array => array_map( static fn ( array $s ): string => str_replace( 'Shipment', '', $s[0] ) . ' ' . $s[1]['MerchantOrderNo'], $GLOBALS['nw_sent'] );
+$last    = static fn (): array => end( $GLOBALS['wpdb']->rows['wp_ys_ec_shipping_label_attempts'] ) ?: [];
+/** 貨到付款、第一次沒有收到回覆；接著藍新的建單回 $create、查詢回 $query。 */
+$unheard = static function ( mixed $query, mixed $create = null ) use ( $order, $timeout, $made, $press ): void {
+	$order( null );
+	$GLOBALS['nw_reply'] = [ 'createShipment' => $timeout ];
+	$press();
+	$GLOBALS['nw_sent']  = [];
+	$GLOBALS['nw_reply'] = [ 'createShipment' => $create ?? $made( NW_COD['TradeNo'] ), 'queryShipment' => $query ];
+};
+
 $hook = defined( Authority::class . '::MERCHANT_TRADE_NO_FILTER' );
 echo 'MODE core=' . YS_ECOMMERCE_VERSION . ' merchant_trade_no_filter=' . ( $hook ? 'yes' : 'no' ) . "\n";
 
@@ -222,7 +243,28 @@ if ( ! $hook ) {
 	$order( null );
 	$GLOBALS['nw_reply'] = [ 'createShipment' => $made() ];
 	$r = $press();
-	$check( true === $r['success'] && 1 === count( $builds() ) && '1' === $sent( 'createShipment' )[0]['TradeType'], 'E2 貨到付款照常建立', $diag( $r ) );
+	$check( true === $r['success'] && 1 === count( $calls() ) && '1' === $sent( 'createShipment' )[0]['TradeType'], 'E2 貨到付款照常建立', $diag( $r ) );
+	/** 3.0.2 自己編的第幾次的編號。 */
+	$wire = static fn ( int $attempt ): string => Authority::merchant_trade_no( 42, 'ys_ec_newebpay_ship_711_c2c', $attempt );
+	$unheard( $found( NW_COD ) );
+	$r = $again();
+	$check( true === $r['freed'] && false === $r['success'] && [ 'query ' . $wire( 1 ) ] === $calls() && $free() && [] === $labels()
+		&& '藍新已經有編號 ' . $wire( 1 ) . ' 的物流單，內容和這張訂單相同，沒有另外建立。這個版本的 YS CART 不能接回，請把 YS CART 更新到 3.0.2.1.6 以上，再按一次建立，就會接回那一張。' === $r['message'], 'E3 貨到付款、上一次的編號在藍新有物流單：不建立第二張，寫更新 YS CART 之後接回', $diag( $r ) );
+	$r = $press();
+	$check( false === $r['success'] && [] === $builds() && [] === $labels(), 'E3 沒有更新就再按：還是不建立第二張', $diag( $r ) );
+	$unheard( $none );
+	$r = $again();
+	$check( true === $r['success'] && [ 'query ' . $wire( 1 ), 'create ' . $wire( 2 ) ] === $calls() && $wire( 2 ) === $labels()[0][0], 'E4 貨到付款、藍新查無上一次的編號：照常建立', $diag( $r ) );
+	foreach ( [ '沒有回覆' => $timeout, '系統異常' => $refused( '1108', '系統異常，無法查詢' ) ] as $case => $query ) {
+		$unheard( $query );
+		$r = $again();
+		$check( false === $r['success'] && [ 'query ' . $wire( 1 ) ] === $calls() && $locked() && str_contains( (string) $r['message'], '請先到藍新後台看有沒有這張物流單，沒有再重新建立。' ), "E5 貨到付款、查詢{$case}：沒有送出，訂單維持鎖住", $diag( $r ) );
+	}
+	$unheard( $found( [ 'StoreID' => '111111' ] + NW_COD ) );
+	$r = $again();
+	$check( false === $r['success'] && [ 'query ' . $wire( 1 ) ] === $calls() && $free() && str_contains( (string) $r['message'], '再按一次建立，會用新的編號另外建立。' ), 'E6 貨到付款、藍新那張門市不同：不送，請店家核對', $diag( $r ) );
+	$r = $press();
+	$check( true === $r['success'] && $wire( 3 ) === $labels()[0][0] && 1 === count( $builds() ), 'E6 核對過再按一次：用新的編號建立', $diag( $r ) );
 	echo "RESULT pass={$pass} fail={$fail}\n";
 	exit( $fail > 0 ? 1 : 0 );
 }
@@ -233,7 +275,7 @@ $GLOBALS['nw_reply'] = [ 'createShipment' => $refused( '2100', '資料格式錯�
 $press();
 $GLOBALS['nw_reply'] = [ 'createShipment' => $made() ];
 $r = $press();
-$check( true === $r['success'] && [ NW_ORDER_NO, NW_ORDER_NO . 'S1' ] === $builds() && [ '1', '1' ] === array_column( $sent( 'createShipment' ), 'TradeType' ) && NW_ORDER_NO . 'S1' === $labels()[0][0], 'A1 貨到付款：第一次送訂單編號，藍新沒有建立之後再按送 YS CART 給的新編號（和以前一樣）', $diag( $r ) );
+$check( false === $r['success'] && [ 'create ' . NW_ORDER_NO, 'query ' . NW_ORDER_NO ] === $calls() && [ '1' ] === array_column( $sent( 'createShipment' ), 'TradeType' ), 'A1 貨到付款：第一次送訂單編號，不先查；再按一次先用同一個編號查', $diag( $r ) );
 
 $order( $paid( NW_ORDER_NO ) );
 $GLOBALS['nw_reply'] = [ 'createShipment' => $refused( '2100', '資料格式錯誤' ) ];
@@ -415,7 +457,120 @@ $r = $answer( $found( $cod ), [] );
 $check( true === $r['success'] && $once() && [ [ NW_ORDER_NO, '26122300000000044', '', 0 ] ] === $labels(), 'B7 貨到付款、代收金額相同：接回', $diag( $r ) );
 $r = $answer( $found( [ 'collectionAmt' => '270' ] + $cod ), [] );
 $check( false === $r['success'] && $once() && $free() && [] === $labels() && str_contains( (string) $r['message'], '代收金額是 270 元，這張訂單要代收 1000 元' ) && str_contains( (string) $r['message'], '請先到藍新後台核對那張物流單' ), 'B7 貨到付款、代收金額不同：不接，寫出兩個金額與下一步', $diag( $r ) );
-$unclear( '貨到付款、沒有回代收金額', $answer( $found( [ 'collectionAmt' => null ] + $cod ), [] ) );
+$unclear( '貨到付款、查詢沒有回覆', $answer( $timeout, [] ) );
+
+// ---- F 貨到付款再按一次。
+$same = '。請按「重新建立物流單」：會用同一個編號，藍新已經建好的話就接回那一張，不會多建一張。';
+$new  = '請先到藍新後台核對那張物流單；確定不用它了，再按一次建立，會用新的編號另外建立。';
+$unheard( $found( NW_COD ) );
+$note = $last()['note'];
+$r    = $again();
+$event = array_values( array_filter( YSOrderAdmin::$events, static fn ( array $e ): bool => 'newebpay_shipment_adopted' === $e['action'] ) );
+$check( '沒有收到藍新的回覆（連線逾時）' . $same === $note, 'F1 貨到付款沒有收到回覆：寫再按一次會怎麼做', $note );
+$check( true === $r['freed'] && true === $r['success'] && [ 'query ' . NW_ORDER_NO ] === $calls() && [ [ NW_ORDER_NO, NW_COD['TradeNo'], '', 0 ] ] === $labels() && NW_ORDER_NO === $last()['merchant_trade_no'], 'F1 藍新已經建好：查一次就接回，沒有再送建單', $diag( $r ) );
+$check( 1 === count( $event ) && str_contains( (string) $event[0]['data']['message'], NW_COD['TradeNo'] ), 'F1 訂單紀錄寫接回哪一張', YSOrderAdmin::$events );
+
+$unheard( $none );
+$r = $again();
+$check( true === $r['success'] && [ 'query ' . NW_ORDER_NO, 'create ' . NW_ORDER_NO ] === $calls() && [ [ NW_ORDER_NO, NW_COD['TradeNo'], '', 0 ] ] === $labels(), 'F2 藍新查無：用同一個編號送', $diag( $r ) );
+
+foreach ( [
+	'門市不同'         => [ [ 'StoreID' => '111111', 'StoreName' => '別家' ], '那張物流單的取貨門市和訂單不同（藍新那張是 別家 111111）。' ],
+	'代收金額不同'     => [ [ 'collectionAmt' => '270' ], '藍新那張單的代收金額是 270 元，這張訂單要代收 1000 元。' ],
+	'已經取消'         => [ [ 'RetId' => '0_3', 'RetString' => '訂單已取消' ], '那張物流單已經結束（訂單已取消），不能再用。' ],
+	'姓名有遮字'       => [ [ 'UserName' => '王*明' ], '藍新回的物流單資料不完整，核對不了是不是這張訂單的。' ],
+	'沒有回代收金額'   => [ [ 'collectionAmt' => null ], '藍新回的物流單資料不完整，核對不了是不是這張訂單的。' ],
+] as $case => [ $over, $why ] ) {
+	$unheard( $found( $over + NW_COD ) );
+	$r = $again();
+	$check( false === $r['success'] && [ 'query ' . NW_ORDER_NO ] === $calls() && $free() && '藍新已經有編號 ' . NW_ORDER_NO . ' 的物流單。' . $why . $new === $r['message'], "F3 {$case}：不送，寫哪裡不同與下一步，訂單放開", $diag( $r ) );
+	$r = $press();
+	$check( true === $r['success'] && [ 'query ' . NW_ORDER_NO, 'query ' . NW_ORDER_NO, 'create ' . NW_ORDER_NO . 'S2' ] === $calls() && NW_ORDER_NO . 'S2' === $labels()[0][0], "F3 {$case}：核對過再按一次，用新的編號建立", $diag( $r ) );
+}
+
+$unheard( $found( [ 'UserName' => '王大明' ] + NW_COD ) );
+$again();
+$set( [ 'billing_name' => '王大明' ] );
+$r = $press();
+$check( false === $r['success'] && [] === $builds() && '藍新已經有編號 ' . NW_ORDER_NO . ' 的物流單，內容和這張訂單相同，沒有另外建立。再按一次建立，就會接回那一張。' === $r['message'], 'F4 請店家核對之後，訂單改成和藍新那張相同：不建立第二張', $diag( $r ) );
+$r = $press();
+$check( true === $r['success'] && [] === $builds() && [ [ NW_ORDER_NO, NW_COD['TradeNo'], '', 0 ] ] === $labels(), 'F4 再按一次就接回', $diag( $r ) );
+
+foreach ( [ '沒有回覆' => [ $timeout, '沒有收到藍新的回覆（連線逾時）' . $same ], 'HTTP 500' => [ $json( 500, '' ), '藍新沒有正常回覆（HTTP 500）' . $same ], '連不上' => [ new WP_Error( 'http', 'cURL error 7: Failed to connect' ), '連不上藍新，這次沒有送出。請再建立一次。' ] ] as $case => [ $query, $says ] ) {
+	$unheard( $query );
+	$r = $again();
+	$check( false === $r['success'] && [ 'query ' . NW_ORDER_NO ] === $calls() && $locked() && $says === $r['message'], "F5 查詢{$case}：沒有送建單，訂單維持鎖住", $diag( $r ) );
+	$GLOBALS['nw_reply']['queryShipment'] = $found( NW_COD );
+	$r = $again();
+	$check( true === $r['success'] && [] === $builds() && NW_ORDER_NO === $labels()[0][0], "F5 查詢{$case}之後再按一次：接回", $diag( $r ) );
+}
+
+$unheard( $refused( '1108', '系統異常，無法查詢' ) );
+$r = $again();
+$check( true === $r['success'] && [ 'query ' . NW_ORDER_NO, 'create ' . NW_ORDER_NO ] === $calls(), 'F6 查詢的回覆看不出有沒有：用同一個編號送，藍新已經有就會擋', $diag( $r ) );
+$unheard( $refused( '1108', '系統異常，無法查詢' ), $refused( '1103', '商店訂單編號已存在' ) );
+$r = $again();
+$check( false === $r['success'] && [ 'query ' . NW_ORDER_NO, 'create ' . NW_ORDER_NO, 'query ' . NW_ORDER_NO ] === $calls() && $locked() && [] === $labels() && str_contains( (string) $r['message'], '會用同一個編號再查一次，不會多建立一張。' ), 'F6 藍新說編號已經有了、查不出內容：維持鎖住，再按還是同一個編號', $diag( $r ) );
+$unheard( $none, $refused( '1103', '商店訂單編號已存在' ) );
+$again();
+$GLOBALS['nw_reply']['createShipment'] = $made( NW_COD['TradeNo'] );
+$r = $press();
+$check( true === $r['success'] && NW_ORDER_NO . 'S2' === $labels()[0][0], 'F6 藍新說編號已經有了、又查無：請店家核對後，再按用新的編號，不會一直停在同一個', $diag( $r ) );
+
+$unheard( $found( NW_COD ) );
+$GLOBALS['wpdb']->attempts_fails = true;
+$r = $again();
+$check( false === $r['success'] && [] === $GLOBALS['nw_sent'] && $free() && '讀不到這張訂單先前的建單紀錄，沒有送出。請再按一次建立。' === $r['message'], 'F7 讀不到建單紀錄：什麼都沒送', $diag( $r ) );
+$GLOBALS['wpdb']->attempts_fails = false;
+$r = $press();
+$check( true === $r['success'] && [ 'query ' . NW_ORDER_NO ] === $calls() && NW_ORDER_NO === $labels()[0][0], 'F7 讀得到之後再按：照樣用上一次的編號查、接回', $diag( $r ) );
+
+$unheard( $found( NW_COD ) );
+( new ReflectionProperty( YSEcommerce::class, 'settings_cache' ) )->setValue( null, [ 'wp_ys_ec_settings' => [ 'ys_ec_newebpay_hash_iv' => '' ] + $settings ] );
+$GLOBALS['ys_requester'] = new YSNewebpayShippingRequester( new YSNewebpayShipping711C2C() );
+$r = $again();
+$check( false === $r['success'] && [] === $GLOBALS['nw_sent'] && $free() && '藍新 API 設定尚未完成，沒有送出。請到藍新設定頁填寫商店代號、HashKey、HashIV。' === $r['message'], 'F7 API 設定被清掉：什麼都沒送，寫去哪裡填', $diag( $r ) );
+
+// 1.1.3 以前每次換編號，兩個都沒有收到結果，藍新有的是後面那一個。
+$unheard( $none, $timeout );
+$own = $GLOBALS['ys_filter_overrides'];
+$GLOBALS['ys_filter_overrides'] = [ 'ys_ec_shipping_merchant_trade_no' => static fn ( $number ) => $number ];
+$again();
+$GLOBALS['ys_filter_overrides'] = $own;
+$two = $builds();
+$GLOBALS['nw_sent']  = [];
+$GLOBALS['nw_reply'] = [ 'createShipment' => $made(), 'queryShipment' => static fn ( array $asked ): array => NW_ORDER_NO . 'S1' === $asked['MerchantOrderNo'] ? $found( NW_COD )( $asked ) : $none ];
+$first  = $again();
+$second = $press();
+$check( [ NW_ORDER_NO . 'S1' ] === $two && false === $first['success'] && true === $second['success'] && [] === $builds() && [ [ NW_ORDER_NO . 'S1', NW_COD['TradeNo'], '', 0 ] ] === $labels(), 'F8 先前送過兩個編號，藍新有的是後面那一個：接回那一張，沒有再送建單', $diag( $two, $first, $second ) );
+
+// YS CART 沒有照外掛給的編號（訂單放掉過舊單時）。
+$unheard( $found( NW_COD ) );
+$GLOBALS['ys_filter_overrides'] = [ 'ys_ec_shipping_merchant_trade_no' => static fn ( $number ) => $number ];
+$r = $again();
+$check( false === $r['success'] && [] === $builds() && $free() && '藍新已經有編號 ' . NW_ORDER_NO . ' 的物流單，內容和這張訂單相同，但 YS CART 這次給的是另一個編號，不能接回。' . $new === $r['message'], 'F9 YS CART 給的是另一個編號：不建立第二張，請店家核對', $diag( $r ) );
+$r = $press();
+$check( true === $r['success'] && NW_ORDER_NO . 'S2' === $labels()[0][0] && [ 'query ' . NW_ORDER_NO, 'create ' . NW_ORDER_NO . 'S2' ] === $calls(), 'F9 核對過再按一次：用新的編號建立，不會一直停住', $diag( $r ) );
+
+// 建好、店家取消過的物流單：用新的編號另外建立，不接回取消的那一張。
+$db = $order( null );
+$GLOBALS['nw_reply'] = [ 'createShipment' => $made( NW_COD['TradeNo'] ), 'queryShipment' => $found( NW_COD ) ];
+$press();
+$db->rows['wp_ys_ec_shipping_labels'][0]['is_cancelled'] = 1;
+$db->rows['wp_ys_ec_shipping_labels'][0]['status']       = 'cancelled';
+foreach ( $db->rows['wp_ys_ec_shipping_label_attempts'] as &$row ) {
+	$row['state']            = 'terminal_cancelled';
+	$row['active_order_key'] = null;
+}
+unset( $row );
+foreach ( $db->rows['wp_ys_ec_shipping_dispatch_guards'] ?? [] as $i => $guard ) {
+	$db->rows['wp_ys_ec_shipping_dispatch_guards'][ $i ]['active_attempt_id'] = 0;
+}
+M5Server::$durable = $db->rows;
+$GLOBALS['nw_reply']['createShipment'] = $made( '26122300000000055' );
+$r = $press();
+$check( true === $r['success'] && [ 'create ' . NW_ORDER_NO, 'create ' . NW_ORDER_NO . 'S1' ] === $calls(), 'F10 取消過的物流單：用新的編號建立，不查也不接回舊的', $diag( $r ) );
+$check( NW_ORDER_NO . 'S9' === OrderNumber::for_core( NW_ORDER_NO . 'S9', 42, 'ys_ec_ecpay_ship_unimart_c2c', 1 ), 'F10 別家物流的編號原樣交回' );
 
 // ---- C 取貨人電子信箱。
 $long = static fn ( int $length ): string => str_repeat( 'a', $length - 13 ) . '@mail.example';

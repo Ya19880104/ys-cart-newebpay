@@ -79,6 +79,8 @@ namespace {
 		public string $prefix = 'wp_';
 		/** 真 wpdb 有這個公開屬性；新版核心會寫入它，替身不宣告會出動態屬性的 Deprecated。 */
 		public string $last_error = '';
+		/** 讀結帳清單時資料庫出錯。 */
+		public bool $list_read_error = false;
 
 		public function prepare( string $sql, string $key ): string {
 			return $key;
@@ -90,6 +92,10 @@ namespace {
 
 		/** 照真 wpdb::get_row() 的回傳形狀：有列回物件（欄位別名 setting_value），沒列回 null。 */
 		public function get_row( string $key ): ?object {
+			if ( $this->list_read_error && LIST_KEY === $key ) {
+				$this->last_error = 'fixture read error';
+				return null;
+			}
 			if ( ! array_key_exists( $key, YSEcommerce::$rows ) ) {
 				return null;
 			}
@@ -124,8 +130,13 @@ namespace {
 	function sanitize_key( string $value ): string { return preg_replace( '/[^a-z0-9_-]/', '', strtolower( $value ) ); }
 	function sanitize_text_field( string $value ): string { return trim( $value ); }
 	function absint( string $value ): int { return abs( (int) $value ); }
-	function wp_get_referer(): string { return 'https://example.test/wp-admin/'; }
-	function add_query_arg( array $args, string $url ): string { return $url . '?' . http_build_query( $args ); }
+	function wp_get_referer(): string { return 'https://example.test/wp-admin/' . ( $GLOBALS['allowlist_referer_query'] ?? '' ); }
+	/** 照 WordPress：網址上已有的參數留著，false 是拿掉這個參數。 */
+	function add_query_arg( array $args, string $url ): string {
+		[ $base, $query ] = explode( '?', $url, 2 ) + [ 1 => '' ];
+		parse_str( $query, $present );
+		return $base . '?' . http_build_query( array_filter( array_replace( $present, $args ), static fn( mixed $value ): bool => false !== $value ) );
+	}
 	function wp_safe_redirect( string $url ): void { throw new NewebpayAllowlistTestRedirect( $url ); }
 	function esc_html__( string $message, string $domain ): string { return $message; }
 	function admin_url( string $path ): string { return 'https://example.test/wp-admin/' . $path; }
@@ -221,7 +232,18 @@ namespace {
 		'd-unrestricted' => [ 'payment', [ CREDIT_SETTING => [ CREDIT_ID, true ] ], null, null, 0, 0 ],
 		'e-old-core' => [ 'payment', [ CREDIT_SETTING => [ CREDIT_ID, true ] ], EXISTING_LIST, EXISTING_LIST, 0, 0 ],
 		'f-installment' => [ 'installment', [ INSTALLMENT_SETTING => [ INSTALLMENT_ID, true ] ], EXISTING_LIST, '["ys_ec_atm","ys_ec_cod","ys_ec_newebpay_installment"]', 1, 0 ],
-		'g-malformed' => [ 'payment', [ CREDIT_SETTING => [ CREDIT_ID, true ] ], '{"broken":1}', '{"broken":1}', 0, 1 ],
+		// 1.1.4：打開的方式沒有加進結帳清單時，存檔後的網址帶 ys_newebpay_list_failed=1，設定頁出一行提示；方式照樣存成打開。
+		'g-malformed' => [ 'payment', [ CREDIT_SETTING => [ CREDIT_ID, true ] ], '{"broken":1}', '{"broken":1}', 0, 1, [ 'list_failed' => true ] ],
+		'g2-read-error' => [ 'payment', [ CREDIT_SETTING => [ CREDIT_ID, true ] ], EXISTING_LIST, EXISTING_LIST, 0, 1, [ 'list_failed' => true, 'list_read_error' => true ] ],
+		'g3-read-error-installment' => [ 'installment', [ INSTALLMENT_SETTING => [ INSTALLMENT_ID, true ] ], EXISTING_LIST, EXISTING_LIST, 0, 1, [ 'list_failed' => true, 'list_read_error' => true ] ],
+		// 上一次的提示還在網址上，這一次加進去了：網址不留那個參數。
+		'g4-next-save-succeeds' => [
+			'payment', [ CREDIT_SETTING => [ CREDIT_ID, true ] ],
+			EXISTING_LIST, '["ys_ec_atm","ys_ec_cod","ys_ec_newebpay_credit"]', 1, 0,
+			[ 'referer_query' => '?tab=payment&saved=1&ys_newebpay_list_failed=1' ],
+		],
+		// 只有關掉：結帳頁本來就看不到，不出提示。
+		'g5-closing-while-read-error' => [ 'payment', [ CREDIT_SETTING => [ CREDIT_ID, false ] ], CREDIT_LIST, EXISTING_LIST, 1, 0, [ 'list_read_error' => true ] ],
 		'h-multiple-selected' => [
 			'payment',
 			[
@@ -462,6 +484,8 @@ namespace {
 		define( 'YS_CART_NEWEBPAY_BASENAME', 'ys-cart-newebpay/ys-cart-newebpay.php' );
 		define( 'YS_CART_NEWEBPAY_VERSION', '1.1.0' );
 		$wpdb = new NewebpayAllowlistTestDb();
+		$wpdb->list_read_error = $details['list_read_error'] ?? false;
+		$GLOBALS['allowlist_referer_query'] = $details['referer_query'] ?? '';
 		if ( null !== $initial ) {
 			YSEcommerce::$rows[ LIST_KEY ] = $initial;
 		}
@@ -637,6 +661,10 @@ namespace {
 		$details = $cases[ $scenario ][6] ?? [];
 		$legacy_core = $details['legacy_core'] ?? false;
 		$rejected = $details['rejected'] ?? false;
+		if ( ! empty( $details['list_read_error'] ) && ! str_contains( (string) file_get_contents( $merger_file ), "'read_failed'" ) ) {
+			echo "SKIP {$scenario}: this core treats an unreadable list as never saved\n";
+			continue;
+		}
 		$process = proc_open(
 			[ PHP_BINARY, '-n', __FILE__, '--core-root', $core, '--scenario', $scenario ],
 			[ 0 => [ 'pipe', 'r' ], 1 => [ 'pipe', 'w' ], 2 => [ 'pipe', 'w' ] ],
@@ -668,7 +696,7 @@ namespace {
 			'list_writes' => $expected_writes,
 			'flags' => $expected_flags,
 			'lifecycle' => $expected_lifecycle,
-			'redirect' => $rejected ? null : "tab={$tab}&saved=1",
+			'redirect' => $rejected ? null : "tab={$tab}&saved=1" . ( empty( $details['list_failed'] ) ? '' : '&ys_newebpay_list_failed=1' ),
 			'warning_count' => $expected_warnings,
 			'modern_core' => ! $legacy_core && 'e-old-core' !== $scenario,
 			'protected_rows' => array_diff_key( $details['rows'] ?? [], $written_values ),

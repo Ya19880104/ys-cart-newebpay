@@ -261,7 +261,8 @@ function add_query_arg( array|string $args, mixed $value, ?string $url = null ):
 	}
 	[ $base, $query ] = array_pad( explode( '?', $url, 2 ), 2, '' );
 	parse_str( $query, $present );
-	return $base . '?' . http_build_query( array_replace( $present, $args ) );
+	// 照 WordPress：false 是拿掉這個參數。
+	return $base . '?' . http_build_query( array_filter( array_replace( $present, $args ), static fn( mixed $item ): bool => false !== $item ) );
 }
 function wp_safe_redirect( string $url ): never { throw new ProviderSettingsRedirect( $url ); }
 function wp_die( string $message, mixed $title = '', array $args = [] ): never { throw new ProviderSettingsRejected( $message ); }

@@ -217,7 +217,7 @@ namespace {
 		] as $code => $said ) {
 			[ $result, $sent ] = $create( $reply( 200, [ 'Status' => (string) $code, 'Message' => $said ] ) );
 			$taken = in_array( (string) $code, [ '1103', '1116' ], true );
-			if ( ! $unknown( $result ) || ( $taken ? 2 : 1 ) !== $sent || ( $taken ? ! str_starts_with( $result['message'], '藍新說這個編號已經有物流單。' ) : $said !== $result['message'] ) ) { $wrong[ $code ] = [ $result, $sent ]; }
+			if ( ! $unknown( $result ) || ( $taken ? 2 : 1 ) !== $sent || ! str_starts_with( $result['message'], $taken ? '藍新說這個編號已經有物流單。' : $said . '。請先到藍新後台看有沒有這張物流單' ) ) { $wrong[ $code ] = [ $result, $sent ]; }
 		}
 		// 代碼本身就說不準：說明是空的也一樣。
 		foreach ( [ '1103', '1115', '1116' ] as $code ) {

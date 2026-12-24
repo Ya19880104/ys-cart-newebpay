@@ -167,6 +167,20 @@ $h7 = ( new YSNewebpayClient() )->query_trade( 'YS906T1700000500', 1000 );
 $check( true === ( $h7['indeterminate'] ?? null ) && 1 === count( $logs( 'error' ) ) && 'YS906T1700000500' === ( $logs( 'error' )[0][3]['merchant_order_no'] ?? null ) && str_contains( $text( $logs() ), 'timed out' ),
 	'H7 a connection that never reached newebpay is logged with the order number and the reason', [ $h7, $logs() ] );
 
+// 外掛自己給的說明是中文：退款沒有成功時店家會看到。
+$said = [];
+foreach ( [
+	'no keys'  => [ new YSNewebpayClient( [ 'merchant_id' => '', 'hash_key' => '', 'hash_iv' => '' ] ), null, '藍新 API 設定尚未完成，沒有送出。請到藍新設定頁填寫商店代號、HashKey、HashIV。' ],
+	'HTTP 502' => [ new YSNewebpayClient(), $reply( 502, 'Bad Gateway' ), '藍新沒有正常回覆（HTTP 502）' ],
+	'no words' => [ new YSNewebpayClient(), $reply( 200, [ 'Status' => 'TRA10675' ] ), '藍新沒有說明原因（代碼 TRA10675）' ],
+] as $name => [ $asks, $answer, $expected ] ) {
+	$reset();
+	$GLOBALS['nw_http_response'] = $answer;
+	$message = $asks->query_trade( 'YS907T1700000500', 1000 )['message'];
+	if ( $expected !== $message ) { $said[ $name ] = $message; }
+}
+$check( [] === $said, 'H9 without keys, without a proper answer or without a reason, the caller gets one Chinese sentence', $said );
+
 // ── N：付款通知驗不過的原因 ──────────────────────────────────────────────────────────────────────────
 $payload = [ 'Status' => 'SUCCESS', 'Message' => '授權成功', 'Result' => [ 'MerchantID' => NW_MID, 'Amt' => 1000, 'TradeNo' => '26122218000000911', 'MerchantOrderNo' => $number( 911 ), 'PaymentType' => 'CREDIT', 'PayTime' => '2026-12-22 19:01:08' ] ];
 $good    = $post( $payload );
@@ -309,7 +323,7 @@ $reset();
 $GLOBALS['nw_http_response'] = $reply( 403, '<html><head><title>403 Forbidden</title></head></html>' );
 $l2     = ( new YSNewebpayLogisticsClient() )->create_shipment( [ 'MerchantOrderNo' => 'YS941T1700000500' ] );
 $l2_log = $logs( 'error' )[0] ?? [];
-$check( [ 'success' => false, 'data' => null, 'message' => 'NewebPay logistics API request failed.', 'status' => 'FAILED', 'http_status' => 403 ] === array_diff_key( $l2, [ 'raw' => 1 ] )
+$check( [ 'success' => false, 'data' => null, 'message' => '藍新沒有正常回覆（HTTP 403）', 'status' => 'FAILED', 'http_status' => 403 ] === array_diff_key( $l2, [ 'raw' => 1 ] )
 	&& 1 === count( $logs() ) && 'newebpay_logistics' === ( $l2_log[1] ?? null ) && str_contains( (string) ( $l2_log[2] ?? '' ), 'createShipment' ) && 403 === ( $l2_log[3]['http_status'] ?? null )
 	&& 'YS941T1700000500' === ( $l2_log[3]['merchant_order_no'] ?? null ) && str_contains( (string) ( $l2_log[3]['raw_head'] ?? '' ), '403 Forbidden' ),
 	'L2 a logistics call turned away leaves one error log; the caller gets back what it got before, and the HTTP status', [ $l2, $logs() ] );
@@ -344,10 +358,10 @@ $reset();
 $seed( 956, 'ys_ec_newebpay_atm' );
 $GLOBALS['nw_http_response'] = $reply( 200, $manual_result( [ 'Amt' => 1000, 'TradeNo' => '26122218000000956', 'MerchantOrderNo' => $number( 956 ), 'TradeStatus' => '1', 'PaymentType' => 'VACC' ] ) );
 $m_paid = ( new Reconciler() )->reconcile( O::find( 956 ) );
-$check( Reconciled::ACTION_PAID === $m_paid->get_action() && [] === Admin::$events, 'M 956: an answered query writes no such line', [ $m_paid->get_action(), Admin::$events ] );
+$check( Reconciled::ACTION_PAID === $m_paid->get_action() && '向藍新查詢：已付款。' === $m_paid->get_message() && [] === Admin::$events, 'M 956: an answered query writes no such line', [ $m_paid->get_action(), Admin::$events ] );
 $asked = static function ( int $id, string $gateway, array $result ) use ( $reset, $seed, $reply, $manual_result, $number ): array {
 	$reset();
-	$seed( $id, $gateway );
+	$seed( $id, $gateway, [ 'gateway_trade_no' => '' ] );
 	$GLOBALS['nw_http_response'] = $reply( 200, $manual_result( $result + [ 'Amt' => 1000, 'TradeNo' => '26122218000000' . $id, 'MerchantOrderNo' => $number( $id ) ] ) );
 	$answer = ( new Reconciler() )->reconcile( O::find( $id ) );
 	return [ $answer->get_action(), $answer->get_detail()?->to_array() ?? [] ];

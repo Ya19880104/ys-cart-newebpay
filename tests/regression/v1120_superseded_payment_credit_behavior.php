@@ -112,8 +112,11 @@ $seam(
 	'idle read',
 	$core_credits
 );
-// 外掛自己的付款明細 CAS（入帳後補存繳費門市、已處理標記）。
+// 外掛自己的付款編號索引；入帳後補存繳費門市、已處理標記走 YS CART 的付款明細寫入。
 $seam( "\t\t\t\$fence = \$this->refund_session_sql();", "\t\t\t\$nw_rows = \\nw_plugin_query( \$sql, \$args ); if ( null !== \$nw_rows ) { return \$nw_rows; }\n\t\t\t\$fence = \$this->refund_session_sql();", 'plugin query', true );
+foreach ( nw_store_seams() as [ $search, $replace, $label ] ) {
+	$seam( $search, $replace, $label, true );
+}
 // 外掛的帳本與「不認得號碼」都寫訂單事件（YS CART 3.0.2 起的 log_order_event_once()）；夾具只有 log_order_event()。
 $seam(
 	'public static function log_order_event( int $id, string $action, array $data = [] ): void { self::$events[] = [ $id, $action, $data ]; }',

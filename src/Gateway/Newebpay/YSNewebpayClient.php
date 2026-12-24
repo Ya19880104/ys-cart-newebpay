@@ -369,7 +369,7 @@ final class YSNewebpayClient {
 			return [
 				'success' => false,
 				'data'    => null,
-				'message' => 'Unable to encrypt NewebPay request.',
+				'message' => YSNewebpayHttp::NOT_ENCRYPTED,
 			];
 		}
 
@@ -401,7 +401,7 @@ final class YSNewebpayClient {
 			return [
 				'success' => false,
 				'data'    => null,
-				'message' => 'Unable to encrypt NewebPay request.',
+				'message' => YSNewebpayHttp::NOT_ENCRYPTED,
 			];
 		}
 
@@ -432,7 +432,7 @@ final class YSNewebpayClient {
 			return [
 				'success' => false,
 				'data'    => null,
-				'message' => 'NewebPay settings are incomplete.',
+				'message' => YSNewebpayHttp::NOT_CONFIGURED,
 			];
 		}
 
@@ -488,7 +488,7 @@ final class YSNewebpayClient {
 				'success'       => false,
 				'indeterminate' => true,
 				'data'          => $data,
-				'message'       => (string) ( $data['Message'] ?? 'NewebPay API request failed.' ),
+				'message'       => (string) ( $data['Message'] ?? YSNewebpayHttp::unexplained( $this->last_http_status, '' ) ),
 			];
 		}
 
@@ -524,7 +524,7 @@ final class YSNewebpayClient {
 		} elseif ( 'SUCCESS' !== $status ) {
 			// HTTP 2xx 且 envelope 完整但業務碼非 SUCCESS＝provider 明確拒絕
 			// （terminal，可安全重試）。
-			$message = (string) ( $data['Message'] ?? 'NewebPay API request failed.' );
+			$message = (string) ( $data['Message'] ?? YSNewebpayHttp::unexplained( $this->last_http_status, $status ) );
 			$answer += [ 'message' => YSNewebpayHttp::redact( $message, $secrets ) ];
 			// 查詢是排程的例行動作（顧客沒送出付款也會查無），記一般等級；退款、取消授權被拒記警告。
 			if ( 'query_trade' === $context ) {

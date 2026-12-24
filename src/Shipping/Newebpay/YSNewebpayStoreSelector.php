@@ -104,7 +104,7 @@ final class YSNewebpayStoreSelector {
 		}
 		if ( null === $data ) {
 			YSLogger::error( 'newebpay_store', 'Store callback verification failed.' );
-			wp_die( 'Invalid store callback.', 'NewebPay Store Callback', [ 'response' => 400 ] );
+			wp_die( '沒有讀到選擇的門市，請回到結帳頁重新選擇。', '選擇取貨門市', [ 'response' => 400 ] );
 		}
 
 		$temp_id           = sanitize_text_field( (string) ( $data['ExtraData'] ?? '' ) );
@@ -119,13 +119,13 @@ final class YSNewebpayStoreSelector {
 
 		if ( ! is_array( $map_data ) ) {
 			YSLogger::error( 'newebpay_store', 'Store callback transient not found.', [ 'temp_id' => $temp_id ] );
-			wp_die( 'Store selection expired.', 'NewebPay Store Callback', [ 'response' => 400 ] );
+			wp_die( '選擇門市的時間過了，請回到結帳頁重新選擇。', '選擇取貨門市', [ 'response' => 400 ] );
 		}
 
 		$shipping_id = sanitize_key( (string) ( $map_data['shipping_id'] ?? '' ) );
 		if ( '' === $shipping_id || ! YSNewebpaySettings::is_logistics_method_enabled( $shipping_id ) ) {
 			YSLogger::warning( 'newebpay_store', 'Store callback rejected because shipping method is disabled.', [ 'shipping_id' => $shipping_id ] );
-			wp_die( 'Shipping method disabled.', 'NewebPay Store Callback', [ 'response' => 403 ] );
+			wp_die( '這個取貨方式目前沒有開放，請回到結帳頁改選其他物流方式。', '選擇取貨門市', [ 'response' => 403 ] );
 		}
 
 		$store_info = [
@@ -199,7 +199,7 @@ final class YSNewebpayStoreSelector {
 		?>
 		<!doctype html>
 		<html>
-		<head><meta charset="UTF-8"><title>NewebPay store selected</title></head>
+		<head><meta charset="UTF-8"><title>已選擇門市</title></head>
 		<body>
 		<script>
 		(function() {

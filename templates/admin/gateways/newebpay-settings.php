@@ -13,6 +13,7 @@
  * @var string $return_url
  * @var string $store_callback_url
  * @var string $shipping_notify_url
+ * @var array<string,mixed> $list_note
  * @var list<string> $store_map_notes
  */
 
@@ -48,7 +49,13 @@ $logistics_descriptions = [
 		</div>
 	<?php endif; ?>
 
-	<?php if ( '1' !== (string) ( $settings['enabled'] ?? '0' ) ) : ?>
+	<?php
+	if ( [] !== $list_note ) {
+		echo '<div class="ys-ec-notice ys-ec-notice-warning" role="alert"><span class="dashicons dashicons-warning"></span> ' . esc_html( $list_note['text'] )
+			. ' <a href="' . esc_url( $list_note['link']['href'] ) . '">' . esc_html( $list_note['link']['text'] ) . "</a></div>\n\n\t";
+	}
+	if ( '1' !== (string) ( $settings['enabled'] ?? '0' ) ) :
+		?>
 		<div class="ys-ec-notice ys-ec-notice-warning">
 			<span class="dashicons dashicons-warning"></span> <?php esc_html_e( '藍新供應商尚未啟用，金流與物流方法不會註冊到結帳流程。', 'ys-cart-newebpay' ); ?>
 		</div>

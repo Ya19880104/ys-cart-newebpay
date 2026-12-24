@@ -19,7 +19,7 @@ if ( ! class_exists( YSNewebpayLatePaid::class, false ) ) {
  *
  * 先付款、只取貨的單（TradeType=3）要用付款時的編號：藍新《物流服務技術串接手冊》NDNSv1.0.0 寫金流訂單成立後才建立物流單，
  * 藍新實際的回覆也是這樣，送別的編號會回 1107「查無金流訂單資料」。重新建立時送同一個編號。
- * 貨到付款（TradeType=1）沒有先付款，用 YS CART 給的編號。
+ * 貨到付款（TradeType=1）沒有先付款，用 YS CART 給的編號；重新建立時也沿用先前送過的那一個，見 YSNewebpayShipmentHistory。
  *
  * 顧客重新付款過時，用藍新實際收到錢的那一次，不是最後一次。看得出收到錢的紀錄：
  *   - YS CART 由先前那一次付款入帳的紀錄；
@@ -35,15 +35,16 @@ final class YSNewebpayShipmentOrderNumber {
 	/** YS CART 3.0.6 起：訂單由先前那一次付款入帳。 */
 	private const CREDITED_EARLIER = '_ys_retired_collection';
 
-	/** filter `ys_ec_shipping_merchant_trade_no`：YS CART 建單前問要用哪個編號。別家物流、貨到付款、不是用藍新付款的原樣回傳。 */
+	/** filter `ys_ec_shipping_merchant_trade_no`：YS CART 建單前問要用哪個編號。別家物流、第一次建立的貨到付款、不是用藍新付款的原樣回傳。 */
 	public static function for_core( $number, $order_id = 0, $shipping_method = '', $attempt = 0 ) {
 		unset( $attempt );
 		if ( ! is_string( $shipping_method ) || ! str_starts_with( $shipping_method, self::METHOD_PREFIX ) ) {
 			return $number;
 		}
-		$paid = self::paid( (int) $order_id )['number'];
+		$paid = self::paid( (int) $order_id );
+		$sent = $paid['cod'] ? YSNewebpayShipmentHistory::reusable( YSNewebpayShipmentHistory::numbers( (int) $order_id ) ) : $paid['number'];
 
-		return 1 === preg_match( self::PATTERN, $paid ) ? $paid : $number;
+		return 1 === preg_match( self::PATTERN, $sent ) ? $sent : $number;
 	}
 
 	/** 可以送出就回空字串；YS CART 這次給的編號不是付款時的編號時，回一句給店家看的原因。 */
@@ -65,11 +66,11 @@ final class YSNewebpayShipmentOrderNumber {
 	/**
 	 * 這張訂單在藍新實際收到錢的那一次付款。
 	 *
-	 * @return array{number:string,trade_no:string,problem:string,by_newebpay:?bool} number 空字串＝照 YS CART 給的編號；
-	 *         problem 不是空字串＝分不出是哪一次，不可以送出；by_newebpay null＝讀不到訂單。
+	 * @return array{number:string,trade_no:string,problem:string,by_newebpay:?bool,cod:bool} number 空字串＝照 YS CART 給的編號；
+	 *         problem 不是空字串＝分不出是哪一次，不可以送出；by_newebpay null＝讀不到訂單，或是貨到付款（cod）。
 	 */
 	public static function paid( int $order_id ): array {
-		$out = [ 'number' => '', 'trade_no' => '', 'problem' => '', 'by_newebpay' => null ];
+		$out = [ 'number' => '', 'trade_no' => '', 'problem' => '', 'by_newebpay' => null, 'cod' => false ];
 		if ( $order_id <= 0 || ! class_exists( YSOrder::class ) ) {
 			return $out;
 		}
@@ -78,7 +79,7 @@ final class YSNewebpayShipmentOrderNumber {
 		}
 		$order = YSOrder::find( $order_id );
 		if ( ! is_object( $order ) || self::is_cod( $order ) ) {
-			return $out;
+			return [ 'cod' => is_object( $order ) ] + $out;
 		}
 
 		$detail = json_decode( (string) ( $order->payment_detail ?? '' ), true );

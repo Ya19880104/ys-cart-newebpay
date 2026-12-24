@@ -1,13 +1,17 @@
 <?php
 /**
  * 1.1.3：藍新的付款方式在 YS CART「金流設置」單獨關掉之後，那一列還在、按得回來；在藍新設定頁關掉的也移出結帳清單，兩邊一致。
+ * 1.1.4：YS CART 3.0.6 的那一列連方式自己的開關一起看，還在結帳清單裡（或清單沒存過）的也按得開，「打開這些付款方式」那一行會出現。
  *
  * 真的：YS CART 的供應商開關、方法開關（YSProviderLifecycleState）、結帳清單（YSPaymentMethodSwitch）、付款方式登記與清單（YSGatewayRegistry）、
  * 「金流設置」那一列的鎖住判斷（YSPaymentSetupAdmin::gateway_setup_status()）；外掛的登記、設定頁存檔與閘道。
  * 替身：設定列、資料庫與 WP 函式。
  *
  *   S0 全部開著。S1 在「金流設置」關、再打開。S2 在藍新設定頁關、再到「金流設置」打開；分期同一套。
- *   S3 結帳清單沒有存過：在藍新設定頁關掉的那一列鎖住，寫明到哪裡打開、附直接開到那個開關的連結。S4 供應商關著：只留能線上退款的，鎖住。
+ *   S3 結帳清單沒有存過、或清單裡還有這一種，方式自己的開關卻關著：YS CART 3.0.6 起那一列顯示關、直接按就打開；
+ *      之前的 YS CART 那一列只看清單，照舊鎖住，寫明到哪裡打開、附直接開到那個開關的連結。S4 供應商關著：只留能線上退款的，鎖住。
+ *   S5 供應商開著、付款方式的開關一個都沒寫過（舊版重排留下的站），結帳清單四種：YS CART 3.0.6 起「打開這些付款方式」那一行列得出來、
+ *      那幾列按得動，按下去結帳就出現；之前的 YS CART 照舊。
  *   每一步都看：新結帳與重新付款的清單。
  *
  * 用法：php -n … tests/regression/v1130_payment_setup_row_behavior.php --core=<YS CART 根目錄> [--root=<外掛根目錄>]
@@ -45,7 +49,9 @@ namespace {
 	function wp_safe_redirect( string $url ): never { throw new RowRedirect( $url ); }
 	function wp_die( string $message = '', mixed $title = '', array $args = [] ): never { throw new RuntimeException( $message ); }
 	function wp_json_encode( mixed $value, int $flags = 0 ): string|false { return json_encode( $value, $flags ); }
-	function apply_filters( string $tag, mixed $value, mixed ...$args ): mixed { return $value; }
+	function apply_filters( string $tag, mixed $value, mixed ...$args ): mixed {
+		return 'ys_ec_provider_manifests' === $tag ? ( new ReflectionClass( \YangSheep\YSCartNewebpay\Plugin::class ) )->newInstanceWithoutConstructor()->register_manifest( $value ) : $value;
+	}
 	function do_action( string $tag, mixed ...$args ): void {}
 	function add_action( string $tag, mixed $callback, int $priority = 10, int $accepted = 1 ): bool { return true; }
 	function add_filter( string $tag, mixed $callback, int $priority = 10, int $accepted = 1 ): bool { return true; }
@@ -95,6 +101,7 @@ namespace YangSheep\Ecommerce\Handlers {
 
 namespace {
 	use YangSheep\Ecommerce\Admin\YSPaymentSetupAdmin;
+	use YangSheep\Ecommerce\Core\Provider\YSProviderFirstEnable as FirstEnable;
 	use YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState as State;
 	use YangSheep\Ecommerce\Gateways\YSGatewayRegistry as Registry;
 	use YangSheep\Ecommerce\Services\Payment\YSPaymentMethodSwitch as MethodSwitch;
@@ -133,6 +140,9 @@ namespace {
 	};
 	$status = new ReflectionMethod( YSPaymentSetupAdmin::class, 'gateway_setup_status' );
 	$links  = str_contains( (string) file_get_contents( $core . '/src/Admin/YSPaymentSetupAdmin.php' ), "'get_setup_url'" );
+	// YS CART 3.0.6 起，那一列的開或關連方式自己的開關一起看（之前只看結帳清單），並有「打開這些付款方式」。
+	$own_switch = method_exists( YSPaymentSetupAdmin::class, 'method_on' ) ? new ReflectionMethod( YSPaymentSetupAdmin::class, 'method_on' ) : null;
+	$opens      = method_exists( FirstEnable::class, 'open_unwritten' );
 
 	/** 重來一次：信用卡、分期、ATM 開著。$list 是結帳清單，null＝沒有存過。 */
 	$reset = static function ( ?array $list ): void {
@@ -151,14 +161,15 @@ namespace {
 		( new ReflectionClass( Plugin::class ) )->newInstanceWithoutConstructor()->register_gateways();
 	};
 	/** 「金流設置」那一列：在不在、按不按得動、顯示開還是關、說明、連結；最後是新結帳與重新付款列不列。 */
-	$row = static function ( string $id ) use ( $request, $status ): array {
+	$row = static function ( string $id ) use ( $request, $status, $own_switch ): array {
 		$request();
 		$gateway = Registry::get( $id );
 		$data    = [ 'billing_country' => 'TW', 'cart_items' => [], 'total' => 600.0, 'order_total' => 600.0 ];
 		$setup   = null === $gateway ? [] : $status->invoke( null, $id, $gateway, YSEcommerce::get_instance() );
 		return [
 			'row' => null === $gateway ? 'missing' : ( $setup['enabled'] ? 'open' : 'locked' ),
-			'on'  => MethodSwitch::in_list( MethodSwitch::checkout_list( YSEcommerce::get_instance() ), $id ),
+			'on'  => MethodSwitch::in_list( MethodSwitch::checkout_list( YSEcommerce::get_instance() ), $id )
+				&& ( null === $own_switch || $own_switch->invoke( null, State::get_methods_state( 'payment', true ), $id ) ),
 			'why' => null === $gateway || $setup['enabled'] ? '' : $gateway->get_description(),
 			'url' => $setup['setup_url'] ?? '',
 			'pay' => [ isset( Registry::get_available( $data, true )[ $id ] ), isset( Registry::get_available( $data, false, repay_original_gateway_id: '' )[ $id ] ) ],
@@ -192,7 +203,10 @@ namespace {
 	$open    = [ 'row' => 'open', 'on' => true, 'why' => '', 'url' => '', 'pay' => [ true, true ] ];
 	$closed  = [ 'row' => 'open', 'on' => false, 'why' => '', 'url' => '', 'pay' => [ false, false ] ];
 	$full    = [ 'ys_ec_cod', CREDIT, INSTALLMENT, ATM ];
-	echo 'MODE core=' . YS_ECOMMERCE_VERSION . ' setup_link=' . ( $links ? 'yes' : 'no' ) . "\n";
+	echo 'MODE core=' . YS_ECOMMERCE_VERSION . ' setup_link=' . ( $links ? 'yes' : 'no' ) . ' open_button=' . ( $opens ? 'yes' : 'no' ) . "\n";
+	if ( version_compare( YS_ECOMMERCE_VERSION, '3.0.6', '>=' ) ) {
+		$check( $opens && null !== $own_switch, 'S0 這一版 YS CART 有「打開這些付款方式」，那一列也看方式自己的開關（沒有的話下面會走舊版的期望值）' );
+	}
 
 	// ---- S0
 	$reset( $full );
@@ -224,16 +238,29 @@ namespace {
 	}
 
 	// ---- S3
+	$switch_off = static function ( string $id ): void {
+		$state = json_decode( YSEcommerce::$rows['ys_methods_payment_state'], true );
+		$state[ $id ]['enabled'] = false;
+		YSEcommerce::$rows['ys_methods_payment_state'] = (string) json_encode( $state );
+	};
 	foreach ( [ [ CREDIT, 'payment', 'credit_enabled', '金流方式' ], [ INSTALLMENT, 'installment', 'inst_enabled', '分期設定' ] ] as [ $id, $tab, $alias, $name ] ) {
-		$reset( null );
-		$request();
-		$save( $tab, $alias, false );
-		$off = $row( $id );
-		$url = SETTINGS_AT . $tab . '#' . Settings::SETTING_KEYS[ $alias ];
-		$save( $tab, $alias, true );
-		$on = $row( $id );
-		$check( [ 'row' => 'locked', 'on' => true, 'why' => "在藍新設定的「{$name}」分頁關閉了，請到那裡打開。", 'url' => $links ? $url : '', 'pay' => [ false, false ] ] === $off && $open === $on,
-			"S3 {$id}：結帳清單沒有存過，在藍新設定頁關掉的那一列鎖住，寫明到哪裡打開、附連結；打開後照常", [ $off, $on ] );
+		foreach ( [ '結帳清單沒有存過，在藍新設定頁關掉' => null, '結帳清單裡還有它，方式自己的開關是關的' => $full ] as $case => $list ) {
+			$reset( $list );
+			$request();
+			null === $list ? $save( $tab, $alias, false ) : $switch_off( $id );
+			$off = $row( $id );
+			if ( $opens ) {
+				$press( $id, true );
+				$on = $row( $id );
+				$check( $closed === $off && $open === $on && $checked( $alias ), "S3 {$id}：{$case}：那一列顯示關、直接按就打開，結帳出現", [ $off, $on ] );
+				continue;
+			}
+			$url = SETTINGS_AT . $tab . '#' . Settings::SETTING_KEYS[ $alias ];
+			$save( $tab, $alias, true );
+			$on = $row( $id );
+			$check( [ 'row' => 'locked', 'on' => true, 'why' => "在藍新設定的「{$name}」分頁關閉了，請到那裡打開。", 'url' => $links ? $url : '', 'pay' => [ false, false ] ] === $off && $open === $on,
+				"S3 {$id}：{$case}：這一版 YS CART 的那一列鎖住，寫明到哪裡打開、附連結；打開後照常", [ $off, $on ] );
+		}
 	}
 	// 開關的 id 等於設定鍵，由 v30000_unify_a10_admin_contract.php 用真的後台元件畫出來核對；這裡只核對兩個開關都走同一個寫法。
 	$template = (string) file_get_contents( $root . '/templates/admin/gateways/newebpay-settings-kh.php' );
@@ -245,6 +272,44 @@ namespace {
 	$got    = array_map( $row, [ CREDIT, INSTALLMENT, ATM ] );
 	$locked = [ 'row' => 'locked', 'on' => true, 'why' => '供應商已關閉，只用來處理先前訂單的退款。', 'url' => $links ? PROVIDERS : '', 'pay' => [ false, false ] ];
 	$check( [ $locked, $locked ] === [ $got[0], $got[1] ] && 'missing' === $got[2]['row'] && [ false, false ] === $got[2]['pay'], 'S4 供應商關著：能線上退款的留著、鎖住；不能線上退款的不登記；結帳都不列', $got );
+
+	// ---- S5
+	$all  = array_values( Settings::PAYMENT_METHOD_IDS );
+	$line = static function () use ( $request ): string {
+		$request();
+		$ec = YSEcommerce::get_instance();
+		return ( new ReflectionMethod( YSPaymentSetupAdmin::class, 'unwritten_providers' ) )->invoke( null, State::get_methods_state( 'payment', true ), MethodSwitch::checkout_list_state( $ec )['list'], $ec )['ys_newebpay'] ?? '';
+	};
+	$some = [ CREDIT, INSTALLMENT, ATM ];
+	foreach ( [
+		'沒有存過'       => [ null, $all ],
+		'有藍新三種'     => [ $full, $some ],
+		'有藍新全部'     => [ [ 'ys_ec_cod', ...$all ], $all ],
+		'沒有藍新的方式' => [ [ 'ys_ec_cod' ], $all ],
+	] as $case => [ $list, $appear ] ) {
+		$reset( $list );
+		$state = json_decode( YSEcommerce::$rows['ys_methods_payment_state'], true );
+		foreach ( $all as $id ) {
+			unset( $state[ $id ]['enabled'] );
+		}
+		YSEcommerce::$rows['ys_methods_payment_state'] = (string) json_encode( $state );
+		$before = array_combine( $all, array_map( $row, $all ) );
+		if ( ! $opens ) {
+			// 之前的 YS CART：在清單裡（或清單沒存過）的鎖住，不在清單裡的按得動；都不在結帳。
+			$locked_ids = null === $list ? $all : array_values( array_intersect( $all, $list ) );
+			$check( $locked_ids === array_keys( array_filter( $before, static fn ( array $one ): bool => 'locked' === $one['row'] ) ) && [] === array_filter( $before, static fn ( array $one ): bool => [ false, false ] !== $one['pay'] || 'missing' === $one['row'] ),
+				"S5 結帳清單{$case}：這一版 YS CART 照舊，還在清單裡的鎖住、請店家到藍新設定打開", $before );
+			continue;
+		}
+		$text = $line();
+		$labels = array_column( Plugin::manifest()['capabilities']['payment']['methods'], 'label', 'id' );
+		$told   = '「' . Plugin::manifest()['name'] . '」已啟用，這些付款方式還沒有打開，結帳頁不會出現：' . implode( '、', array_intersect_key( $labels, array_flip( $appear ) ) ) . '。';
+		$request();
+		$opened = FirstEnable::open_unwritten( Plugin::manifest() );
+		$after  = array_combine( $all, array_map( $row, $all ) );
+		$check( $closed === array_values( array_unique( $before, SORT_REGULAR ) )[0] && 1 === count( array_unique( $before, SORT_REGULAR ) ) && $told === $text, "S5 結帳清單{$case}：七列都按得動、顯示關，「打開這些付款方式」那一行列出會出現的那幾種", [ $text, $before ] );
+		$check( true === $opened && $appear === array_keys( array_filter( $after, static fn ( array $one ): bool => $open === $one ) ) && '' === $line(), "S5 結帳清單{$case}：按下去，那幾種就在結帳出現，那一行不再出現", [ $opened, $after ] );
+	}
 
 	echo "RESULT pass={$pass} fail={$fail}\n";
 	exit( $fail > 0 ? 1 : 0 );

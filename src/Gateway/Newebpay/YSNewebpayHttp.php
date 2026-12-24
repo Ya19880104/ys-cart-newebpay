@@ -5,9 +5,20 @@ namespace YangSheep\YSCartNewebpay\Gateway\Newebpay;
 defined( 'ABSPATH' ) || exit;
 
 /**
- * 連線到藍新（查詢、退款、物流）共用的兩件事：連線識別，以及把回應寫進日誌前的遮罩。
+ * 連線到藍新（查詢、退款、物流）共用的：連線識別、把回應寫進日誌前的遮罩，以及沒有得到回覆時給店家看的話。
  */
 final class YSNewebpayHttp {
+	/** 沒有填 API 設定。 */
+	public const NOT_CONFIGURED = '藍新 API 設定尚未完成，沒有送出。請到藍新設定頁填寫商店代號、HashKey、HashIV。';
+	/** 送出的內容沒有加密成功，什麼都沒送。 */
+	public const NOT_ENCRYPTED = '要送給藍新的內容沒有加密成功，沒有送出。請到藍新設定頁確認 HashKey、HashIV。';
+	/** 連線沒有建立，藍新沒有收到。 */
+	public const UNREACHABLE = '連不上藍新';
+
+	/** 內容還沒送出就失敗的 cURL 錯誤號：找不到主機（5、6）、連不上（7）、加密連線沒有建立（35、51、58、60、77）。 */
+	private const CURL_BEFORE_SEND = [ 5, 6, 7, 35, 51, 58, 60, 77 ];
+	private const CURL_TIMED_OUT   = 28;
+
 	private const LOG_HEAD_LENGTH = 200;
 	private const MASK            = '[已遮蔽]';
 
@@ -22,6 +33,30 @@ final class YSNewebpayHttp {
 	 */
 	public static function user_agent(): string {
 		return 'YS-CART-NewebPay/' . ( defined( 'YS_CART_NEWEBPAY_VERSION' ) ? (string) YS_CART_NEWEBPAY_VERSION : '1' );
+	}
+
+	/**
+	 * WordPress 回的連線錯誤（英文）換成給店家看的話，句尾沒有句號；原文由呼叫端寫進日誌。
+	 * 只有確定還沒送出的才說連不上，其他不認得的都當成送出後沒有收到回覆。
+	 */
+	public static function connection_error( string $error ): string {
+		$code = 1 === preg_match( '/cURL error (\d+)/i', $error, $match ) ? (int) $match[1] : 0;
+		if ( in_array( $code, self::CURL_BEFORE_SEND, true )
+			|| ( 0 === $code && 1 === preg_match( '/could ?n[o\']t (?:resolve|connect)|(?:failed|unable) to connect|connection refused|blocked requests|valid URL/i', $error ) ) ) {
+			return self::UNREACHABLE;
+		}
+		$timed_out = self::CURL_TIMED_OUT === $code || ( 0 === $code && 1 === preg_match( '/time[sd\s-]*out/i', $error ) );
+
+		return $timed_out ? '沒有收到藍新的回覆（連線逾時）' : '沒有收到藍新的回覆（連線中斷）';
+	}
+
+	/** 藍新有回應、但沒有寫原因時給店家看的話，句尾沒有句號。 */
+	public static function unexplained( int $http_status, string $code ): string {
+		if ( $http_status < 200 || $http_status >= 300 ) {
+			return sprintf( '藍新沒有正常回覆（HTTP %d）', $http_status );
+		}
+
+		return 1 === preg_match( '/^[A-Za-z0-9_-]{1,20}$/D', $code ) ? sprintf( '藍新沒有說明原因（代碼 %s）', $code ) : '藍新的回覆看不懂';
 	}
 
 	/**
