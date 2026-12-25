@@ -47,9 +47,11 @@ final class YSNewebpayStoreSelector {
 	}
 
 	/**
+	 * @param string $context  'admin'＝在後台訂單頁更換門市；結帳頁是空字串
+	 * @param int    $order_id 後台更換門市的那一張訂單；不知道時是 0
 	 * @return array{action_url:string,fields:array<string,string>,temp_id:string}|false
 	 */
-	public static function build_map_form_data( string $shipping_id, string $cart_scope = 'default', string $return_url = '' ) {
+	public static function build_map_form_data( string $shipping_id, string $cart_scope = 'default', string $return_url = '', string $context = '', int $order_id = 0 ) {
 		$shipping_id = sanitize_key( $shipping_id );
 		if ( '' === $shipping_id || ! isset( self::METHOD_MAP[ $shipping_id ] ) ) {
 			return false;
@@ -74,6 +76,8 @@ final class YSNewebpayStoreSelector {
 				'user_id'           => get_current_user_id(),
 				'cart_scope'        => $cart_scope,
 				'return_url'         => $return_url,
+				'context'           => $context,
+				'order_id'          => $order_id,
 				'created_at'        => current_time( 'timestamp' ),
 			],
 			30 * MINUTE_IN_SECONDS
@@ -148,6 +152,10 @@ final class YSNewebpayStoreSelector {
 		set_transient( 'ys_ec_newebpay_store_' . $temp_id, $store_info, 30 * MINUTE_IN_SECONDS );
 		delete_transient( 'ys_ec_newebpay_map_' . $temp_id );
 
+		if ( 'admin' === ( $map_data['context'] ?? '' ) ) {
+			self::render_order_page( $store_info, (int) ( $map_data['order_id'] ?? 0 ) );
+		}
+
 		self::render_callback_page( $store_info );
 	}
 
@@ -185,6 +193,73 @@ final class YSNewebpayStoreSelector {
 		}
 
 		return home_url( '/checkout/' );
+	}
+
+	/**
+	 * 後台訂單頁更換門市，選完回來的那一頁：把門市和訂單編號交給原本的訂單頁。
+	 *
+	 * 同一個分頁這時可能已經換成別張訂單，那一張不可以收下。YS CART 3.0.7 起訂單頁會核對訂單編號、收下之後回覆，
+	 * 這裡等到回覆才說完成。之前的版本不核對也不回覆，所以先看那一頁現在是不是同一張訂單，不是就不送。
+	 *
+	 * @param array<string,string> $store_info
+	 */
+	private static function render_order_page( array $store_info, int $order_id ): void {
+		$has_store = '' !== $store_info['store_id'];
+		$replies   = defined( 'YS_ECOMMERCE_VERSION' ) && version_compare( (string) YS_ECOMMERCE_VERSION, '3.0.7', '>=' );
+		$json_data = wp_json_encode( ( $order_id > 0 ? [ 'order_id' => $order_id ] : [] ) + $store_info, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG );
+
+		$done        = __( '門市選擇完成，正在關閉視窗...', 'ys-cart-newebpay' );
+		$not_changed = __( '門市沒有改成功，請回訂單頁再選一次。', 'ys-cart-newebpay' );
+		$no_reply    = __( '沒有收到訂單頁的回覆。請回訂單頁看目前的取貨門市；還沒有換的話，請再選一次。', 'ys-cart-newebpay' );
+		// WordPress 的 REST 回應已先送 application/json 與 nosniff；不改成 text/html，瀏覽器會把這一頁當文字顯示，不執行 script。
+		header( 'Content-Type: text/html; charset=UTF-8' );
+		?>
+		<!doctype html>
+		<html>
+		<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title><?php echo esc_html__( '更換取貨門市', 'ys-cart-newebpay' ); ?></title></head>
+		<body>
+		<p id="ys-ec-store-result" role="status"><?php echo esc_html__( '處理中…', 'ys-cart-newebpay' ); ?></p>
+		<script>
+		(function() {
+			var store = <?php echo $json_data; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>;
+			var orderId = <?php echo (int) $order_id; ?>;
+			var hasStore = <?php echo $has_store ? 'true' : 'false'; ?>;
+			var replies = <?php echo $replies ? 'true' : 'false'; ?>;
+			var site = <?php echo wp_json_encode( home_url() ); ?>;
+			var line = document.getElementById('ys-ec-store-result');
+			var orderPage = window.opener;
+
+			function say(text) { line.textContent = text; }
+			function sameOrder() {
+				try {
+					return orderId === 0 || Number(new URLSearchParams(orderPage.location.search).get('id')) === orderId;
+				} catch (e) {
+					return false; // 那一頁已經換到別的網站，讀不到網址。
+				}
+			}
+
+			if (!hasStore || !orderPage || orderPage.closed || (!replies && !sameOrder())) {
+				say(<?php echo wp_json_encode( $not_changed ); ?>);
+				return;
+			}
+
+			if (replies) {
+				var waiting = setTimeout(function() { say(<?php echo wp_json_encode( $no_reply ); ?>); }, 3000);
+				window.addEventListener('message', function(e) {
+					if (e.source !== orderPage || e.origin !== window.location.origin || !e.data || e.data.action !== 'ys_ec_store_received') { return; }
+					clearTimeout(waiting);
+					say(<?php echo wp_json_encode( $done ); ?>);
+					setTimeout(function() { window.close(); }, 1500);
+				});
+			}
+			orderPage.postMessage({ type: 'ys_ec_store_selected', action: 'ys_ec_store_selected', provider: 'newebpay', data: store }, site);
+			if (!replies) { window.close(); }
+		})();
+		</script>
+		</body>
+		</html>
+		<?php
+		exit;
 	}
 
 	/**

@@ -16,6 +16,6 @@ final class YSNewebpayInstallmentGateway extends YSNewebpayGatewayBase {
 		return [
 			'CREDIT'   => '1',
 			'InstFlag' => YSNewebpaySettings::get( 'inst_flag', '3,6,12' ),
-		];
+		] + $this->card_time_limit();
 	}
 }

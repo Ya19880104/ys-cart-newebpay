@@ -15,8 +15,8 @@ use YangSheep\Ecommerce\Admin\Ui\YSAdminUi;
 use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpaySettings;
 
 $keys = YSNewebpaySettings::SETTING_KEYS;
-$field = static function ( string $name, string $label, array $control, string $hint = '' ): void {
-	Field::open( [ 'label' => $label, 'for' => $name, 'control' => [ 'name' => $name ] + $control, 'hint' => $hint ] );
+$field = static function ( string $name, string $label, array $control, string $hint = '', string $error = '' ): void {
+	Field::open( [ 'label' => $label, 'for' => $name, 'control' => [ 'name' => $name ] + $control, 'hint' => $hint, 'error' => $error ] );
 	Field::close();
 };
 $toggle = static function ( string $alias, string $label, string $hint = '' ) use ( $field, $keys, $settings ): void {
@@ -45,7 +45,12 @@ $environment = static function ( string $label, string $test_note, string $hint 
 Layout::stack_open();
 // 存檔成功：核心有中央浮出通知時只交給它（右下浮出，送出後由核心從網址拿掉兩個存檔參數），不放頁首帶框提示；
 // 沒有的核心照舊畫帶框提示。存檔失敗的浮出通知由設定頁送出，紅字印在下面表單卡片的最上面。
-if ( $saved && $save_feedback ) {
+// 期限有幾格沒有存時（$time_note）改成紅色的一則，那幾格下面各有一行原因。
+if ( '' !== $time_note ) {
+	$save_feedback
+		? Notice::feedback( [ 'tone' => 'danger', 'text' => $time_note, 'query_keys' => [ 'saved', 'ys_ec_newebpay_saved', 'ys_newebpay_time_errors' ] ] )
+		: Notice::render( [ 'tone' => 'danger', 'text' => $time_note ] );
+} elseif ( $saved && $save_feedback ) {
 	Notice::feedback( [ 'tone' => 'success', 'text' => __( '設定已儲存。', 'ys-cart-newebpay' ), 'query_keys' => [ 'saved', 'ys_ec_newebpay_saved' ] ] );
 } elseif ( $saved ) {
 	Notice::render( [ 'tone' => 'success', 'text' => esc_html__( '設定已儲存。', 'ys-cart-newebpay' ) ] );
@@ -62,7 +67,7 @@ $hidden = [ 'action' => 'ys_ec_newebpay_save_settings', 'ys_ec_newebpay_tab' => 
 Form::render( [
 	'action' => admin_url( 'admin-post.php' ),
 	'hidden' => $hidden,
-	'body' => static function () use ( $settings, $hash_key_is_set, $hash_iv_is_set, $nonce_action, $tab, $keys, $field, $toggle, $environment, $notify_url, $return_url, $store_callback_url, $shipping_notify_url, $save_failure, $list_note, $store_map_notes ): void {
+	'body' => static function () use ( $settings, $hash_key_is_set, $hash_iv_is_set, $nonce_action, $tab, $keys, $field, $toggle, $environment, $notify_url, $return_url, $store_callback_url, $shipping_notify_url, $save_failure, $list_note, $store_map_notes, $time_fields ): void {
 		wp_nonce_field( $nonce_action );
 		Card::open( [ 'title' => YSNewebpaySettings::TABS[ $tab ] ] );
 		Layout::stack_open();
@@ -95,6 +100,9 @@ Form::render( [
 					'applepay_enabled' => [ 'Apple Pay', esc_html__( '透過 NewebPay MPG 使用 Apple Pay 付款。', 'ys-cart-newebpay' ) ],
 				] as $alias => [ $label, $hint ] ) {
 					$toggle( $alias, $label, $hint );
+				}
+				foreach ( $time_fields as $limit ) {
+					$field( $limit['name'], $limit['label'], [ 'type' => 'input', 'input_type' => 'number', 'value' => $limit['value'], 'attrs' => [ 'min' => $limit['min'], 'max' => $limit['max'] ] ], $limit['hint'], $limit['error'] );
 				}
 				break;
 			case 'shipping':

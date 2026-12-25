@@ -27,6 +27,10 @@ if ( ! class_exists( YSNewebpayStoreNotice::class, false ) ) {
  * 只給當場付款的四種：信用卡、分期、LINE Pay、Apple Pay。ATM、超商代碼、條碼取號後好幾天都還能繳，建立付款時照舊寫商店訂單編號，
  * 不依時間開放。
  *
+ * ATM、超商代碼另外告訴 YS CART（3.0.7 起才會問）：這兩種給的是繳費號碼，過期就能關單（contribute_code_methods()）；
+ * 這一筆只取了號碼、還沒有繳（code_unpaid()），顧客可以換付款方式。之後舊的號碼又被繳，一樣入帳或留下面這份紀錄。
+ * 條碼不放：顧客繳費後 2～3 天藍新才通知。
+ *
  * 留給 YS CART 的紀錄（RECORD_KEY）是「藍新說已付款、但沒有入帳到訂單」的每一筆：先前的付款 YS CART 沒有收下的、號碼不屬於這張訂單的、
  * 目前的付款金額不符被拒的。有紀錄時 YS CART 不再開放重付，後台付款資訊寫紅字請店家核對。
  */
@@ -51,15 +55,41 @@ final class YSNewebpayLatePaid {
 		'ys_ec_newebpay_applepay',
 	];
 
+	/** 給繳費號碼、繳了當天就會通知的付款方式。 */
+	private const PAID_BY_CODE = [
+		'ys_ec_newebpay_atm',
+		'ys_ec_newebpay_cvs',
+	];
+
 	/** 還在等付款的訂單狀態。已關單的拒收，YS CART 自己留紀錄並寄店家信。 */
 	private const AWAITING = [ 'pending', 'offline_payment' ];
 
 	/** 藍新的金額單位。 */
 	private const CURRENCY = 'TWD';
 
-	/** filter `ys_ec_redirect_late_success_recorded`：只替當場付款的四種回 true，其他原樣回傳。 */
+	/** filter `ys_ec_redirect_late_success_recorded`：當場付款的四種與 ATM、超商代碼回 true，其他原樣回傳。 */
 	public static function declare_recorded( $declared, $provider = '', $gateway_id = '' ) {
-		return 'newebpay' === $provider && in_array( $gateway_id, self::PAID_ON_THE_SPOT, true ) ? true : $declared;
+		return 'newebpay' === $provider && in_array( $gateway_id, [ ...self::PAID_ON_THE_SPOT, ...self::PAID_BY_CODE ], true ) ? true : $declared;
+	}
+
+	/** filter `ys_ec_offline_code_payment_methods`：給繳費號碼、過期就能關單的付款方式。 */
+	public static function contribute_code_methods( $gateway_ids ) {
+		return is_array( $gateway_ids ) ? array_values( array_unique( [ ...array_values( $gateway_ids ), ...self::PAID_BY_CODE ] ) ) : $gateway_ids;
+	}
+
+	/**
+	 * filter `ys_ec_payment_code_unpaid`：這一筆只取了繳費號碼、還沒有繳時回 true，其他原樣回傳。
+	 * 1.1.4 以前取的號碼，付款明細把取號記成 SUCCESS，和付款成功分不出來，不算。
+	 *
+	 * @param mixed $detail 付款明細
+	 */
+	public static function code_unpaid( $unpaid, $detail = [], $provider = '', $gateway_id = '' ) {
+		return 'newebpay' === $provider && in_array( $gateway_id, self::PAID_BY_CODE, true ) && is_array( $detail )
+			&& '' !== (string) ( $detail['pay_no'] ?? '' )
+			&& in_array( (string) ( $detail['trade_status'] ?? '' ), [ '', YSNewebpayPayCode::NOT_PAID ], true )
+			&& empty( $detail['_ys_newebpay_completed_trade_no'] )
+			? true
+			: $unpaid;
 	}
 
 	/** filter `ys_ec_payment_late_success_keys`。 @return array<int|string,mixed> */

@@ -374,6 +374,50 @@ namespace {
 				'render' => [ 'credit_enabled,inst_enabled', '1', '1' ],
 			],
 		],
+		// 1.1.5：繳費期限（天）與刷卡交易秒數。範圍照藍新手冊 NDNF-1.1.9：天數 1～180（第 30 頁）、秒數 60～900 或留空（第 29 頁）。
+		'v1-time-limits-in-range' => [
+			'payment', [], EXISTING_LIST, EXISTING_LIST, 0, 0,
+			[
+				'seed' => [ 'ys_ec_newebpay_credit_trade_seconds' => '600', 'ys_ec_newebpay_atm_expire_days' => '7' ],
+				'rows' => [ 'ys_ec_newebpay_trade_limit' => '23456' ],
+				'post' => [ 'ys_ec_newebpay_atm_expire_days' => '1', 'ys_ec_newebpay_cvs_expire_days' => ' 180 ', 'ys_ec_newebpay_barcode_expire_days' => '030', 'ys_ec_newebpay_credit_trade_seconds' => '60' ],
+				'written_values' => [ 'ys_ec_newebpay_credit_trade_seconds' => '60', 'ys_ec_newebpay_atm_expire_days' => '1', 'ys_ec_newebpay_cvs_expire_days' => '180', 'ys_ec_newebpay_barcode_expire_days' => '30' ],
+			],
+		],
+		'v2-time-limits-out-of-range-are-not-stored' => [
+			'payment', [], EXISTING_LIST, EXISTING_LIST, 0, 0,
+			[
+				'rows' => [ 'ys_ec_newebpay_credit_trade_seconds' => '600' ] + AMOUNT_AND_EXPIRY_ROWS,
+				'post' => [ 'ys_ec_newebpay_atm_expire_days' => '0', 'ys_ec_newebpay_cvs_expire_days' => '181', 'ys_ec_newebpay_barcode_expire_days' => '', 'ys_ec_newebpay_credit_trade_seconds' => '59' ],
+				'time_errors' => 'credit_seconds,atm_expire_days,cvs_expire_days,bar_expire_days',
+			],
+		],
+		'v3-one-bad-field-does-not-stop-the-others' => [
+			'payment', [ CREDIT_SETTING => [ CREDIT_ID, true ] ],
+			EXISTING_LIST, '["ys_ec_atm","ys_ec_cod","ys_ec_newebpay_credit"]', 1, 0,
+			[
+				'rows' => [ 'ys_ec_newebpay_cvs_expire_days' => '11', 'ys_ec_newebpay_credit_trade_seconds' => '600' ],
+				'post' => [ 'ys_ec_newebpay_atm_expire_days' => '5', 'ys_ec_newebpay_cvs_expire_days' => '7.5', 'ys_ec_newebpay_barcode_expire_days' => '9', 'ys_ec_newebpay_credit_trade_seconds' => '901' ],
+				'written_values' => [ 'ys_ec_newebpay_atm_expire_days' => '5', 'ys_ec_newebpay_barcode_expire_days' => '9' ],
+				'time_errors' => 'credit_seconds,cvs_expire_days',
+			],
+		],
+		'v4-seconds-can-be-cleared-and-the-old-error-leaves-the-url' => [
+			'payment', [], EXISTING_LIST, EXISTING_LIST, 0, 0,
+			[
+				'seed' => [ 'ys_ec_newebpay_credit_trade_seconds' => '600' ],
+				'post' => [ 'ys_ec_newebpay_credit_trade_seconds' => ' ' ],
+				'written_values' => [ 'ys_ec_newebpay_credit_trade_seconds' => '' ],
+				'referer_query' => '?tab=payment&saved=1&ys_newebpay_time_errors=credit_seconds',
+			],
+		],
+		'v5-fields-that-are-not-text-are-left-alone' => [
+			'payment', [], EXISTING_LIST, EXISTING_LIST, 0, 0,
+			[
+				'rows' => AMOUNT_AND_EXPIRY_ROWS,
+				'post' => [ 'ys_ec_newebpay_atm_expire_days' => [ '5' ] ],
+			],
+		],
 		'w-shipping-keeps-all-five-methods-when-provider-paused' => [
 			'shipping', [], EXISTING_LIST, EXISTING_LIST, 0, 0,
 			[
@@ -696,7 +740,7 @@ namespace {
 			'list_writes' => $expected_writes,
 			'flags' => $expected_flags,
 			'lifecycle' => $expected_lifecycle,
-			'redirect' => $rejected ? null : "tab={$tab}&saved=1" . ( empty( $details['list_failed'] ) ? '' : '&ys_newebpay_list_failed=1' ),
+			'redirect' => $rejected ? null : "tab={$tab}&saved=1" . ( empty( $details['list_failed'] ) ? '' : '&ys_newebpay_list_failed=1' ) . ( empty( $details['time_errors'] ) ? '' : '&' . http_build_query( [ 'ys_newebpay_time_errors' => $details['time_errors'] ] ) ),
 			'warning_count' => $expected_warnings,
 			'modern_core' => ! $legacy_core && 'e-old-core' !== $scenario,
 			'protected_rows' => array_diff_key( $details['rows'] ?? [], $written_values ),

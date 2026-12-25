@@ -4,16 +4,17 @@ namespace YangSheep\YSCartNewebpay\Admin;
 
 use YangSheep\Ecommerce\Services\Shipping\YSOrderDestination;
 use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayRecipientName;
+use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayRecipientPhone;
 use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayShipmentUnanswered;
 
 defined( 'ABSPATH' ) || exit;
 
-/** 訂單頁物流卡：藍新不收的收件人姓名，在按「建立物流單」時就寫在按鈕旁邊。 */
+/** 訂單頁物流卡：藍新不收的收件人姓名或電話，在按「建立物流單」時就寫在按鈕旁邊。 */
 final class YSNewebpayOrderShipmentHint {
 	private const HANDLE = 'ys-ec-newebpay-order-shipment';
 
 	/**
-	 * YS CART 訂單詳情頁的 ys_ec_admin_order_detail_sidebar_before_timeline：姓名太長時才載入腳本。
+	 * YS CART 訂單詳情頁的 ys_ec_admin_order_detail_sidebar_before_timeline：姓名太長、或電話不是 10 碼時才載入腳本。
 	 * 伺服器建單前還會再檢查一次（YSNewebpayShippingRequester::preflight()）。
 	 *
 	 * @param mixed $order 訂單物件。
@@ -23,13 +24,14 @@ final class YSNewebpayOrderShipmentHint {
 			return;
 		}
 
-		$refusal = YSNewebpayRecipientName::refusal( (string) ( YSOrderDestination::resolve( $order )['recipient_name'] ?? '' ) );
+		$recipient = YSOrderDestination::resolve( $order );
+		$refusal   = YSNewebpayRecipientName::refusal( (string) ( $recipient['recipient_name'] ?? '' ) ) . YSNewebpayRecipientPhone::refusal( (string) ( $recipient['recipient_phone'] ?? '' ) );
 		if ( '' === $refusal ) {
 			return;
 		}
 
 		wp_enqueue_script( self::HANDLE, YS_CART_NEWEBPAY_URL . 'assets/js/admin/newebpay-order-shipment.js', [], YS_CART_NEWEBPAY_VERSION, true );
-		wp_localize_script( self::HANDLE, 'ysNewebpayOrderShipment', [ 'nameRefusal' => $refusal ] );
+		wp_localize_script( self::HANDLE, 'ysNewebpayOrderShipment', [ 'refusal' => $refusal ] );
 	}
 
 	/**

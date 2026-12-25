@@ -8,6 +8,7 @@
  *   A  藍新的回覆：有錯誤代碼、確定沒有建立的，回 provider_failed；逾時、看不懂、可能已經建立的，不回。
  *      「這個編號已經有物流單」（1103／1116）另外查詢一次，查詢的回覆也看不懂時照樣不回。
  *   B  收件人姓名：超過藍新的上限（中文算 2、英文和數字算 1，合計 10）時不送出；沒有超過的整個名字照送。
+ *      收件人電話：不是 10 碼數字時不送出；是 10 碼就照送，不看開頭（手冊只寫手機號碼、長度 10）。
  *   C  訂單頁：按「建立物流單」時要顯示的句子，與「上次建立物流單失敗」的原因。
  *   D  升級前就停住的訂單：建單紀錄寫的是藍新的拒絕原因才放開，其他的不動；只整理一次。
  *   E  以上都有掛進 YS CART。
@@ -69,7 +70,7 @@ namespace YangSheep\Ecommerce\Services\Shipping {
 	}
 	/** 收件資料讀不出來時 YS CART 回空字串。 */
 	final class YSOrderDestination {
-		public static function resolve( object $order ): array { return [ 'source' => 'legacy', 'recipient_name' => (string) ( $order->shipping_name ?? '' ) ]; }
+		public static function resolve( object $order ): array { return [ 'source' => 'legacy', 'recipient_name' => (string) ( $order->shipping_name ?? '' ), 'recipient_phone' => (string) ( $order->shipping_phone ?? '' ) ]; }
 	}
 }
 namespace YangSheep\YSCartNewebpay\Shipping\Newebpay {
@@ -326,9 +327,10 @@ namespace {
 
 	// ── B：收件人姓名 ─────────────────────────────────────────────────────────────────────────────────
 	$say       = '收件人姓名超過長度，藍新不收（中文最多 5 個字，英文和數字最多 10 個）。請先改短再建立。';
-	$preflight = static function ( string $name ) use ( $reset, $requester, $order ): string {
+	$say_phone = '收件人電話要 10 碼數字，請到訂單上方改收件資料後再建立。';
+	$preflight = static function ( string $name, string $phone = '0912345678' ) use ( $reset, $requester, $order ): string {
 		$reset();
-		try { $requester()->preflight( [ 'receiver_name' => $name ] + $order ); return ''; } catch ( \Throwable $e ) { return $e->getMessage(); }
+		try { $requester()->preflight( [ 'receiver_name' => $name, 'receiver_phone' => $phone ] + $order ); return ''; } catch ( \Throwable $e ) { return $e->getMessage(); }
 	};
 	// 藍新實測：中文 5 個字、英文和數字 10 個收，多一個就回 2100。
 	$too_long = [ '歐陽王小明君', '【YS測試】D收件', str_repeat( '王', 20 ), str_repeat( 'a', 11 ), 'Christopher Alexander', 'YSA測試收件', '王小·明歐陽', "\u{20BB7}\u{20BB7}\u{20BB7}\u{20BB7}\u{20BB7}\u{20BB7}" ];
@@ -351,12 +353,32 @@ namespace {
 		$check( [] === $wrong, 'B2 a name that fits is sent as it is', $wrong );
 	} );
 
+	$cell( 'B3', static function () use ( $check, $preflight, $create, $reply, $released, $say, $say_phone ): void {
+		$wrong = [];
+		foreach ( [ '', '12345', '091234567', '09123456789', '+886912345678', '0912-345-67', '沒有' ] as $phone ) {
+			$told = $preflight( '王小明', $phone );
+			[ $result, $sent ] = $create( $reply( 200, [ 'Status' => 'SUCCESS' ] ), [ 'receiver_phone' => $phone ] );
+			if ( $say_phone !== $told || 0 !== $sent || ! $released( $result ) || $told !== $result['message'] ) { $wrong[ $phone ] = [ $told, $sent, $result ]; }
+		}
+		$check( [] === $wrong, 'B3 a phone number that is not 10 digits is not sent; the sentence says where to change it', $wrong );
+		$check( $say . $say_phone === $preflight( '歐陽王小明君', '12345' ), 'B4 a name and a phone number that are both wrong are told at once', $preflight( '歐陽王小明君', '12345' ) );
+	} );
+	$cell( 'B5', static function () use ( $check, $preflight, $create, $reply ): void {
+		$wrong = [];
+		foreach ( [ '0912345678' => '0912345678', '0912-345-678' => '0912345678', ' 0912 345 678 ' => '0912345678', '(02)2345-6789' => '0223456789' ] as $phone => $digits ) {
+			[ , $sent, $asked ] = $create( $reply( 200, [ 'Status' => 'SUCCESS' ] ), [ 'receiver_phone' => (string) $phone ] );
+			if ( '' !== $preflight( '王小明', (string) $phone ) || 1 !== $sent || $digits !== ( $asked['UserTel'] ?? null ) ) { $wrong[ $phone ] = [ $preflight( '王小明', (string) $phone ), $sent, $asked ]; }
+		}
+		$check( [] === $wrong, 'B5 a phone number of 10 digits is sent as digits, whatever it begins with', $wrong );
+	} );
+
 	// ── C：訂單頁 ─────────────────────────────────────────────────────────────────────────────────────
-	$cell( 'C1', static function () use ( $check, $reset, $say ): void {
+	$cell( 'C1', static function () use ( $check, $reset, $say, $say_phone ): void {
 		$seen = [];
 		foreach ( [
-			'long name'      => [ 'shipping_method_id' => 'ys_ec_newebpay_ship_711_c2c', 'shipping_name' => '【YS測試】D收件' ],
-			'name that fits' => [ 'shipping_method_id' => 'ys_ec_newebpay_ship_711_c2c', 'shipping_name' => '王小明' ],
+			'long name'      => [ 'shipping_method_id' => 'ys_ec_newebpay_ship_711_c2c', 'shipping_name' => '【YS測試】D收件', 'shipping_phone' => '0912345678' ],
+			'short phone'    => [ 'shipping_method_id' => 'ys_ec_newebpay_ship_711_c2c', 'shipping_name' => '王小明', 'shipping_phone' => '12345' ],
+			'name that fits' => [ 'shipping_method_id' => 'ys_ec_newebpay_ship_711_c2c', 'shipping_name' => '王小明', 'shipping_phone' => '0912-345-678' ],
 			'other carrier'  => [ 'shipping_method_id' => 'ys_ec_ecpay_ship_711_c2c', 'shipping_name' => '【YS測試】D收件' ],
 			'no carrier'     => [ 'shipping_name' => '【YS測試】D收件' ],
 		] as $case => $fields ) {
@@ -365,9 +387,10 @@ namespace {
 			$seen[ $case ] = [ $GLOBALS['nw']['scripts'], $GLOBALS['nw']['data'] ];
 		}
 		$handle = 'ys-ec-newebpay-order-shipment';
-		$check( [ $handle => [ YS_CART_NEWEBPAY_URL . 'assets/js/admin/newebpay-order-shipment.js', [], '1.1.3', true ] ] === $seen['long name'][0] && [ $handle => [ 'ysNewebpayOrderShipment', [ 'nameRefusal' => $say ] ] ] === $seen['long name'][1],
+		$check( [ $handle => [ YS_CART_NEWEBPAY_URL . 'assets/js/admin/newebpay-order-shipment.js', [], '1.1.3', true ] ] === $seen['long name'][0] && [ $handle => [ 'ysNewebpayOrderShipment', [ 'refusal' => $say ] ] ] === $seen['long name'][1],
 			'C1 the order page gets the sentence when the name of this order is too long', $seen['long name'] );
-		unset( $seen['long name'] );
+		$check( [ $handle => [ 'ysNewebpayOrderShipment', [ 'refusal' => $say_phone ] ] ] === $seen['short phone'][1], 'C1 so it does when the phone number is not 10 digits', $seen['short phone'] );
+		unset( $seen['long name'], $seen['short phone'] );
 		$check( [ [ [], [] ] ] === array_values( array_unique( array_values( $seen ), SORT_REGULAR ) ), 'C2 other orders get nothing', $seen );
 	} );
 	$cell( 'C3', static function () use ( $check, $say ): void {

@@ -99,6 +99,7 @@ namespace {
 	function absint( mixed $v ): int { return abs( (int) $v ); }
 	function rest_url( string $path = '' ): string { return 'https://shop.example/wp-json/' . $path; }
 	function get_option( string $name, mixed $default = false ): mixed { return $default; }
+	function current_time( string $type ): string { return '2026-12-29 10:00:00'; }
 	function wp_json_encode( mixed $v, int $flags = 0 ): string|false { return json_encode( $v, $flags ); }
 	function is_wp_error( mixed $v ): bool { return $v instanceof WP_Error; }
 	function wp_remote_post( string $url, array $args = [] ): mixed { ++$GLOBALS['nw_calls']; return $GLOBALS['nw_reply']; }
@@ -247,9 +248,9 @@ namespace {
 
 	// ---- W6 只看原始碼：這幾句顧客或店家會直接看到。
 	$source = (string) file_get_contents( $root . '/src/Shipping/Newebpay/YSNewebpayStoreSelector.php' );
-	preg_match_all( "/wp_die\\( '([^']*)', '([^']*)'|<title>([^<]*)</", $source, $stops, PREG_SET_ORDER );
+	preg_match_all( "/wp_die\\( '([^']*)', '([^']*)'|<title>(?:<\\?php echo esc_html__\\( ')?([^<']+)/", $source, $stops, PREG_SET_ORDER );
 	$plain = array_filter( $stops, static fn ( array $stop ): bool => [] !== array_filter( array_slice( $stop, 1 ), static fn ( string $words ): bool => '' !== $words && 1 !== preg_match( '/^[^A-Za-z]*$/', $words ) ) );
-	$check( 4 === count( $stops ) && [] === $plain, 'W6 選門市回來的停止頁與頁面標題都是中文', $stops );
+	$check( 5 === count( $stops ) && [] === $plain,'W6 選門市回來的停止頁與頁面標題都是中文', $stops );
 	preg_match( '/^ \* Description: (.*)$/m', (string) file_get_contents( $root . '/ys-cart-newebpay.php' ), $about );
 	$check( 1 === preg_match( '/\p{Han}/u', $about[1] ?? '' ), 'W6 外掛列表的說明是中文', $about );
 

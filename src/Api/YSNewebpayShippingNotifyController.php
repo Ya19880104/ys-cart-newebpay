@@ -448,6 +448,7 @@ final class YSNewebpayShippingNotifyController {
 			&& method_exists( YSShippingPipelineService::class, 'record_blocked_callback' )
 			&& class_exists( YSOrder::class )
 			&& method_exists( YSOrder::class, 'find' )
+			&& method_exists( YSOrder::class, 'update' )
 			&& is_callable( [ YSOrder::class, 'forget' ] );
 	}
 
@@ -605,7 +606,7 @@ final class YSNewebpayShippingNotifyController {
 	/**
 	 * 有條件地寫物流單列：只在 status_detail 仍是讀到的那份、而且物流單沒有取消（含舊式本機取消旗標）時才寫
 	 * （另一份同時寫過就不覆蓋）。晚到的舊通知只補已處理標記，不改狀態、狀態碼、物流單號與狀態時間。
-	 * $mark 為 false（管線拒絕的通知）時只記原始狀態，不加已處理標記。
+	 * $mark 為 false（管線拒絕的通知）時只記原始狀態，不加已處理標記。帶物流單號的，先把訂單上的一起改（renumber_order()）。
 	 *
 	 * @param array<string,string> $detail
 	 * @return string written｜already（另一份已處理完這份通知，或已記下同樣的原始狀態）｜retry
@@ -630,6 +631,9 @@ final class YSNewebpayShippingNotifyController {
 		];
 		if ( ! $stale ) {
 			if ( '' !== $detail['lgs_no'] ) {
+				if ( ! self::renumber_order( $label, $detail['lgs_no'] ) ) {
+					return 'retry';
+				}
 				$set['tracking_number'] = $detail['lgs_no'];
 			}
 			if ( '' !== $status ) {
@@ -683,6 +687,30 @@ final class YSNewebpayShippingNotifyController {
 
 		self::log( 'error', 'Shipping notify label changed concurrently; asking NewebPay to resend.', [ 'label_id' => (int) $label->id ] );
 		return 'retry';
+	}
+
+	/**
+	 * 訂單上的物流單號跟著物流單換：顧客在訂單明細看到的是訂單上的那一個。
+	 * 建立時藍新給的是列印編號，之後才換成物流單號。訂單上是別的號碼（店家自己填的）就不動。
+	 * 比物流單先寫：訂單沒有寫成時這份通知還沒記成處理完，藍新重送會再補上。
+	 *
+	 * @return bool 不用改或已經改好；false＝沒有寫成，請藍新重送
+	 */
+	private static function renumber_order( object $label, string $number ): bool {
+		$order_id = (int) $label->order_id;
+		$order    = YSOrder::find( $order_id );
+		if ( is_object( $order ) ) {
+			$shown = YSNewebpayShipmentOrderNumber::issued( $order->tracking_number ?? '' );
+			if ( $number === $shown || ! in_array( $shown, [ '', YSNewebpayShipmentOrderNumber::issued( $label->tracking_number ?? '' ) ], true ) ) {
+				return true;
+			}
+			if ( YSOrder::update( $order_id, [ 'tracking_number' => $number ] ) ) {
+				return true;
+			}
+		}
+
+		self::log( 'error', 'Shipping notify order tracking number update failed; asking NewebPay to resend.', [ 'order_id' => $order_id, 'label_id' => (int) $label->id ] );
+		return false;
 	}
 
 	/** 上一次資料庫查詢留下錯誤（wpdb 每次查詢前會清掉 last_error）。 */

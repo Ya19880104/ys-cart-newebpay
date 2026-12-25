@@ -1,9 +1,9 @@
-/* 訂單頁：收件人姓名超過藍新的上限時，按「建立物流單」就在按鈕後面寫出原因，不送出。 */
+/* 訂單頁：收件人姓名超過藍新的上限、或電話不是 10 碼時，按「建立物流單」就在按鈕後面寫出原因，不送出。 */
 (function () {
   'use strict';
 
   var data = window.ysNewebpayOrderShipment;
-  var refusal = data && typeof data.nameRefusal === 'string' ? data.nameRefusal : '';
+  var refusal = data && typeof data.refusal === 'string' ? data.refusal : '';
   if (!refusal) {
     return;
   }

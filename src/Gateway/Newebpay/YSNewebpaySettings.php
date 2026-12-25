@@ -26,6 +26,8 @@ final class YSNewebpaySettings {
 	private const DISABLED_NOTICE_ARG = 'ys_ec_newebpay_disabled';
 	/** 打開的付款方式沒有加進結帳顯示清單時，存檔後網址帶的參數（見 handle_save()、checkout_list_note()）。 */
 	private const LIST_FAILED_ARG     = 'ys_newebpay_list_failed';
+	/** 「金流方式」分頁哪幾格期限沒有存，存檔後網址帶的參數（見 save_time_limits()、time_errors()）。 */
+	private const TIME_ERRORS_ARG     = 'ys_newebpay_time_errors';
 	private const PROVIDERS_PAGE      = 'ys-ec-providers';
 	public const PAYMENT_SNAPSHOT_FIELD  = 'ys_ec_newebpay_payment_snapshot';
 	public const SHIPPING_SNAPSHOT_FIELD = 'ys_ec_newebpay_shipping_snapshot';
@@ -39,6 +41,17 @@ final class YSNewebpaySettings {
 		'log'         => '除錯記錄',
 	];
 
+	/**
+	 * 可以填的期限：別名 => [ 最小, 最大, 可不可以留空 ]。範圍照藍新《線上交易─幕前支付技術串接手冊》NDNF-1.1.9：
+	 * 交易有效時間 TradeLimit 是 60～900 秒，沒有送就不限制（第 29 頁）；繳費有效期限 ExpireDate 最多 180 天（第 30 頁）。
+	 */
+	private const TIME_LIMITS = [
+		'credit_seconds'  => [ 60, 900, true ],
+		'atm_expire_days' => [ 1, 180, false ],
+		'cvs_expire_days' => [ 1, 180, false ],
+		'bar_expire_days' => [ 1, 180, false ],
+	];
+
 	public const SETTING_KEYS = [
 		'enabled'          => 'ys_ec_newebpay_enabled',
 		'test_mode'        => 'ys_ec_newebpay_test_mode',
@@ -50,6 +63,7 @@ final class YSNewebpaySettings {
 		'atm_expire_days'  => 'ys_ec_newebpay_atm_expire_days',
 		'cvs_expire_days'  => 'ys_ec_newebpay_cvs_expire_days',
 		'bar_expire_days'  => 'ys_ec_newebpay_barcode_expire_days',
+		'credit_seconds'   => 'ys_ec_newebpay_credit_trade_seconds',
 		'inst_flag'        => 'ys_ec_newebpay_inst_flag',
 		'credit_enabled'   => 'ys_ec_newebpay_credit_enabled',
 		'inst_enabled'     => 'ys_ec_newebpay_installment_enabled',
@@ -355,6 +369,7 @@ final class YSNewebpaySettings {
 		$tab = self::sanitize_tab( isset( $_POST['ys_ec_newebpay_tab'] ) && is_string( $_POST['ys_ec_newebpay_tab'] ) ? wp_unslash( $_POST['ys_ec_newebpay_tab'] ) : 'api' );
 		$saved = true;
 		$list_failed = null;
+		$time_errors = null;
 
 		switch ( $tab ) {
 			case 'api':
@@ -390,8 +405,9 @@ final class YSNewebpaySettings {
 				break;
 
 			case 'payment':
-				// 分期開關在另一個表單。交易上限與付款期限目前也沒有表單欄位。
+				// 分期開關在另一個表單。
 				$saved = self::save_tab_methods( 'payment', array_diff_key( self::PAYMENT_METHOD_IDS, [ 'inst_enabled' => true ] ), $list_failed );
+				$time_errors = $saved ? self::save_time_limits() : [];
 				break;
 
 			case 'shipping':
@@ -426,6 +442,9 @@ final class YSNewebpaySettings {
 		if ( null !== $list_failed ) {
 			// false＝拿掉：上一次存檔留在網址上的不沿用。
 			$args[ self::LIST_FAILED_ARG ] = $list_failed ? '1' : false;
+		}
+		if ( null !== $time_errors ) {
+			$args[ self::TIME_ERRORS_ARG ] = [] !== $time_errors ? implode( ',', $time_errors ) : false;
 		}
 		if ( 'api' === $tab && $saved && ! isset( $_POST[ self::SETTING_KEYS['enabled'] ] ) && self::has_provider_lifecycle() ) {
 			// 這次存檔關閉（或維持關閉）藍新：有供應商生命週期的 YS CART 只為啟用中的供應商註冊設定頁
@@ -474,6 +493,10 @@ final class YSNewebpaySettings {
 		$shipping_notify_url = rest_url( 'ys-ecommerce/v1/newebpay/shipping-notify' );
 		// 這次打開的付款方式沒有加進結帳顯示清單時的一行提示，樣板印在分頁最上面；沒有時是空陣列。
 		$list_note           = $saved ? self::checkout_list_note( $tab ) : [];
+		// 「金流方式」分頁的期限欄位；上一次存檔有哪幾格沒有存時，樣板寫 $time_note，那幾格下面各寫一行原因。
+		$time_errors         = $saved && 'payment' === $tab ? self::time_errors() : [];
+		$time_fields         = 'payment' === $tab ? self::time_fields( $settings, $time_errors ) : [];
+		$time_note           = [] !== $time_errors ? __( '其他設定已儲存。寫著紅字的那幾格沒有儲存，請改好再按一次「儲存設定」。', 'ys-cart-newebpay' ) : '';
 		// 顧客開不了門市地圖時留下的原因，樣板印在「物流方式」分頁最上面。
 		$store_map_notes     = 'shipping' === $tab ? YSNewebpayStoreMapCheck::store_notes() : [];
 
@@ -537,6 +560,76 @@ final class YSNewebpaySettings {
 			'link'  => [ 'text' => __( '前往金流設置', 'ys-cart-newebpay' ), 'href' => admin_url( 'admin.php?page=ys-ec-payment-setup' ) ],
 			'attrs' => [ 'role' => 'alert' ],
 		];
+	}
+
+	/** 填的期限整理成要存的值（空字串＝不限制）；不是範圍內的整數時回 null。 */
+	public static function clean_time_limit( string $alias, string $value ): ?string {
+		[ $min, $max, $optional ] = self::TIME_LIMITS[ $alias ];
+		$value = trim( $value );
+		if ( '' === $value ) {
+			return $optional ? '' : null;
+		}
+
+		return 1 === preg_match( '/^\d{1,6}$/D', $value ) && (int) $value >= $min && (int) $value <= $max ? (string) (int) $value : null;
+	}
+
+	/**
+	 * 存「金流方式」分頁的期限：超出範圍的那一格不存、保留原本的值，其他照存。欄位沒有送、或不是字串時不動。
+	 *
+	 * @return list<string> 沒有存的別名
+	 */
+	private static function save_time_limits(): array {
+		$errors = [];
+		foreach ( array_keys( self::TIME_LIMITS ) as $alias ) {
+			$key = self::SETTING_KEYS[ $alias ];
+			if ( ! isset( $_POST[ $key ] ) || ! is_string( $_POST[ $key ] ) ) {
+				continue;
+			}
+			$value = self::clean_time_limit( $alias, sanitize_text_field( wp_unslash( $_POST[ $key ] ) ) );
+			if ( null === $value ) {
+				$errors[] = $alias;
+				continue;
+			}
+			YSEcommerce::get_instance()->update_setting( $key, $value );
+		}
+
+		return $errors;
+	}
+
+	/** @return list<string> 上一次存檔沒有存的別名。 */
+	private static function time_errors(): array {
+		$listed = isset( $_GET[ self::TIME_ERRORS_ARG ] ) && is_string( $_GET[ self::TIME_ERRORS_ARG ] ) ? explode( ',', sanitize_text_field( wp_unslash( $_GET[ self::TIME_ERRORS_ARG ] ) ) ) : [];
+
+		return array_values( array_intersect( array_keys( self::TIME_LIMITS ), $listed ) );
+	}
+
+	/**
+	 * 「金流方式」分頁的期限欄位，新舊兩版樣板共用。
+	 *
+	 * @param array<string,mixed> $settings
+	 * @param list<string>        $errors   上一次存檔沒有存的別名
+	 * @return list<array{name:string,label:string,hint:string,value:string,min:string,max:string,error:string}>
+	 */
+	private static function time_fields( array $settings, array $errors ): array {
+		$fields = [];
+		foreach ( [
+			'credit_seconds'  => [ __( '刷卡交易時間（秒）', 'ys-cart-newebpay' ), __( '信用卡、分期與 Apple Pay：顧客到藍新的付款頁後，要在幾秒內付完，可以填 60 到 900。留空就是不限制。', 'ys-cart-newebpay' ), __( '這一格沒有儲存。請填 60 到 900 的整數，或留空。', 'ys-cart-newebpay' ) ],
+			'atm_expire_days' => [ __( 'ATM 繳費期限（天）', 'ys-cart-newebpay' ), __( '取得轉帳帳號後，要在幾天內繳費，可以填 1 到 180。', 'ys-cart-newebpay' ), '' ],
+			'cvs_expire_days' => [ __( '超商代碼繳費期限（天）', 'ys-cart-newebpay' ), __( '取得繳費代碼後，要在幾天內繳費，可以填 1 到 180。', 'ys-cart-newebpay' ), '' ],
+			'bar_expire_days' => [ __( '超商條碼繳費期限（天）', 'ys-cart-newebpay' ), __( '取得繳費條碼後，要在幾天內繳費，可以填 1 到 180。', 'ys-cart-newebpay' ), '' ],
+		] as $alias => [ $label, $hint, $error ] ) {
+			$fields[] = [
+				'name'  => self::SETTING_KEYS[ $alias ],
+				'label' => $label,
+				'hint'  => $hint,
+				'value' => (string) ( $settings[ $alias ] ?? '' ),
+				'min'   => (string) self::TIME_LIMITS[ $alias ][0],
+				'max'   => (string) self::TIME_LIMITS[ $alias ][1],
+				'error' => ! in_array( $alias, $errors, true ) ? '' : ( '' !== $error ? $error : __( '這一格沒有儲存。請填 1 到 180 的整數。', 'ys-cart-newebpay' ) ),
+			];
+		}
+
+		return $fields;
 	}
 
 	/** YS CART 較舊、少了某項功能時的一行灰字。 */

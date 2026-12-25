@@ -61,8 +61,8 @@ $hub_header   = (string) ($hub_header[1] ?? '');
 $hub_constant = (string) ($hub_constant[1] ?? '');
 $hub_php      = (string) ($hub_php[1] ?? '');
 $check(
-	'H4 內附 Hub Client 標頭與常數都是 2.0.7',
-	'2.0.7' === $hub_header && $hub_header === $hub_constant,
+	'H4 內附 Hub Client 標頭與常數都是 2.0.12',
+	'2.0.12' === $hub_header && $hub_header === $hub_constant,
 	"標頭 {$hub_header}，常數 {$hub_constant}"
 );
 $check(

@@ -13,6 +13,6 @@ final class YSNewebpayApplePayGateway extends YSNewebpayGatewayBase {
 	}
 
 	protected function get_mpg_options(): array {
-		return [ 'APPLEPAY' => '1' ];
+		return [ 'APPLEPAY' => '1' ] + $this->card_time_limit();
 	}
 }

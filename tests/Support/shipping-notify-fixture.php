@@ -78,6 +78,9 @@ namespace {
 		public static array $pipeline_results = [];
 		public static int $label_writes = 0;
 		public static int $order_writes = 0;
+		/** 只改訂單物流單號（tracking_number）的寫入次數，不算在 order_writes 裡；$number_write_failures 是回 false 的次數。 */
+		public static int $number_writes = 0;
+		public static int $number_write_failures = 0;
 		public static int $label_reads = 0;
 		public static int $order_finds = 0;
 		public static int $verify_calls = 0;
@@ -284,6 +287,13 @@ namespace YangSheep\Ecommerce\Models {
 		}
 		/** 照核心 update()：回 bool；寫入前先跑單次掛鉤（同時到的第二份）。 */
 		public static function update( int $id, array $data ): bool {
+			if ( [ 'tracking_number' ] === array_keys( $data ) ) {
+				if ( \ShipFixture::$number_write_failures > 0 ) { --\ShipFixture::$number_write_failures; return false; }
+				\ShipFixture::$order['tracking_number'] = $data['tracking_number'];
+				++\ShipFixture::$number_writes;
+				self::forget( $id );
+				return true;
+			}
 			return 'won' === self::write( $id, $data, null );
 		}
 		/** stub 管線用：$expected_status 不為 null 時做 CAS。回 won／lost／error。 */

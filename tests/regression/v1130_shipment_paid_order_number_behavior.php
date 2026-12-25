@@ -12,6 +12,7 @@
  *   D 收件人姓名長度：半形算 1、其他算 2，合計最多 10。
  *   E YS CART 沒有編號掛點（3.0.2）：先付款的送出前擋下，寫先更新 YS CART；貨到付款再按一次時先查上一次的編號，藍新有就不建立第二張。
  *   F 貨到付款再按一次（1.1.4）：先用上一次的編號查，已經建好就接回，沒有才用同一個編號送；請店家核對過的才換新編號。
+ *     1.1.5：請店家核對之後 5 分鐘內再按，再寫一次同一句，不換新編號、不送建單。1.1.4 已經請店家核對過的照舊，再按就建立。
  *
  * 用法：php -n … tests/regression/v1130_shipment_paid_order_number_behavior.php --core=<YS CART 根目錄> [--root=<外掛根目錄>]
  * 沒給 --core 時印 SKIP 並以 0 結束。需要 openssl、mbstring。
@@ -222,6 +223,20 @@ const NW_COD = [ 'TradeType' => 1, 'collectionAmt' => '1000', 'TradeNo' => '2612
 $none    = $refused( '1109', '查無物流訂單資料' );
 $calls   = static fn (): array => array_map( static fn ( array $s ): string => str_replace( 'Shipment', '', $s[0] ) . ' ' . $s[1]['MerchantOrderNo'], $GLOBALS['nw_sent'] );
 $last    = static fn (): array => end( $GLOBALS['wpdb']->rows['wp_ys_ec_shipping_label_attempts'] ) ?: [];
+/**
+ * 過了 $seconds 秒：這張訂單的建單紀錄都變成那麼久以前的。
+ * YS CART 用資料庫的時鐘寫建單紀錄（替身裡比網站的時鐘快 3 分 4 秒），先對齊再往前移，秒數才準。
+ */
+$wait = static function ( int $seconds ): void {
+	$db = $GLOBALS['wpdb'];
+	foreach ( $db->rows['wp_ys_ec_shipping_label_attempts'] as &$row ) {
+		foreach ( [ 'created_at', 'updated_at' ] as $column ) {
+			$row[ $column ] = gmdate( 'Y-m-d H:i:s', (int) strtotime( min( $row[ $column ], current_time( 'mysql' ) ) . ' UTC' ) - $seconds );
+		}
+	}
+	unset( $row );
+	M5Server::$durable = $db->rows;
+};
 /** 貨到付款、第一次沒有收到回覆；接著藍新的建單回 $create、查詢回 $query。 */
 $unheard = static function ( mixed $query, mixed $create = null ) use ( $order, $timeout, $made, $press ): void {
 	$order( null );
@@ -263,6 +278,7 @@ if ( ! $hook ) {
 	$unheard( $found( [ 'StoreID' => '111111' ] + NW_COD ) );
 	$r = $again();
 	$check( false === $r['success'] && [ 'query ' . $wire( 1 ) ] === $calls() && $free() && str_contains( (string) $r['message'], '再按一次建立，會用新的編號另外建立。' ), 'E6 貨到付款、藍新那張門市不同：不送，請店家核對', $diag( $r ) );
+	$wait( 300 );
 	$r = $press();
 	$check( true === $r['success'] && $wire( 3 ) === $labels()[0][0] && 1 === count( $builds() ), 'E6 核對過再按一次：用新的編號建立', $diag( $r ) );
 	echo "RESULT pass={$pass} fail={$fail}\n";
@@ -461,7 +477,7 @@ $unclear( '貨到付款、查詢沒有回覆', $answer( $timeout, [] ) );
 
 // ---- F 貨到付款再按一次。
 $same = '。請按「重新建立物流單」：會用同一個編號，藍新已經建好的話就接回那一張，不會多建一張。';
-$new  = '請先到藍新後台核對那張物流單；確定不用它了，再按一次建立，會用新的編號另外建立。';
+$new  = '請先到藍新後台核對那張物流單；確定不用它了，5 分鐘後再按一次建立，會用新的編號另外建立。';
 $unheard( $found( NW_COD ) );
 $note = $last()['note'];
 $r    = $again();
@@ -484,8 +500,12 @@ foreach ( [
 	$unheard( $found( $over + NW_COD ) );
 	$r = $again();
 	$check( false === $r['success'] && [ 'query ' . NW_ORDER_NO ] === $calls() && $free() && '藍新已經有編號 ' . NW_ORDER_NO . ' 的物流單。' . $why . $new === $r['message'], "F3 {$case}：不送，寫哪裡不同與下一步，訂單放開", $diag( $r ) );
+	$said = $r['message'];
 	$r = $press();
-	$check( true === $r['success'] && [ 'query ' . NW_ORDER_NO, 'query ' . NW_ORDER_NO, 'create ' . NW_ORDER_NO . 'S2' ] === $calls() && NW_ORDER_NO . 'S2' === $labels()[0][0], "F3 {$case}：核對過再按一次，用新的編號建立", $diag( $r ) );
+	$check( false === $r['success'] && [ 'query ' . NW_ORDER_NO, 'query ' . NW_ORDER_NO ] === $calls() && $free() && [] === $labels() && $said === $r['message'], "F3 {$case}：馬上再按，再寫一次同一句，不送", $diag( $r ) );
+	$wait( 300 );
+	$r = $press();
+	$check( true === $r['success'] && [ 'query ' . NW_ORDER_NO, 'query ' . NW_ORDER_NO, 'query ' . NW_ORDER_NO, 'create ' . NW_ORDER_NO . 'S3' ] === $calls() && NW_ORDER_NO . 'S3' === $labels()[0][0], "F3 {$case}：核對過再按一次，用新的編號建立", $diag( $r ) );
 }
 
 $unheard( $found( [ 'UserName' => '王大明' ] + NW_COD ) );
@@ -514,6 +534,7 @@ $check( false === $r['success'] && [ 'query ' . NW_ORDER_NO, 'create ' . NW_ORDE
 $unheard( $none, $refused( '1103', '商店訂單編號已存在' ) );
 $again();
 $GLOBALS['nw_reply']['createShipment'] = $made( NW_COD['TradeNo'] );
+$wait( 300 );
 $r = $press();
 $check( true === $r['success'] && NW_ORDER_NO . 'S2' === $labels()[0][0], 'F6 藍新說編號已經有了、又查無：請店家核對後，再按用新的編號，不會一直停在同一個', $diag( $r ) );
 
@@ -549,8 +570,71 @@ $unheard( $found( NW_COD ) );
 $GLOBALS['ys_filter_overrides'] = [ 'ys_ec_shipping_merchant_trade_no' => static fn ( $number ) => $number ];
 $r = $again();
 $check( false === $r['success'] && [] === $builds() && $free() && '藍新已經有編號 ' . NW_ORDER_NO . ' 的物流單，內容和這張訂單相同，但 YS CART 這次給的是另一個編號，不能接回。' . $new === $r['message'], 'F9 YS CART 給的是另一個編號：不建立第二張，請店家核對', $diag( $r ) );
+$wait( 300 );
 $r = $press();
 $check( true === $r['success'] && NW_ORDER_NO . 'S2' === $labels()[0][0] && [ 'query ' . NW_ORDER_NO, 'create ' . NW_ORDER_NO . 'S2' ] === $calls(), 'F9 核對過再按一次：用新的編號建立，不會一直停住', $diag( $r ) );
+// 1.1.4 寫下的句子沒有「5 分鐘後」，請店家直接再按。更新之後照原本的句子走，不再請店家多按幾次。
+$before_115 = static function (): void {
+	$db = $GLOBALS['wpdb'];
+	foreach ( $db->rows['wp_ys_ec_shipping_label_attempts'] as &$row ) {
+		$row['note'] = str_replace( '5 分鐘後再按一次建立', '再按一次建立', (string) $row['note'] );
+	}
+	unset( $row );
+	M5Server::$durable = $db->rows;
+};
+foreach ( [ 'YS CART 給的是另一個編號' => [ [], true, [] ], '藍新那張門市不同' => [ [ 'StoreID' => '111111' ], false, [ 'query ' . NW_ORDER_NO ] ] ] as $case => [ $over, $own_number, $asks ] ) {
+	$unheard( $found( $over + NW_COD ) );
+	$keep = $GLOBALS['ys_filter_overrides'];
+	if ( $own_number ) {
+		$GLOBALS['ys_filter_overrides'] = [ 'ys_ec_shipping_merchant_trade_no' => static fn ( $number ) => $number ];
+	}
+	$again();
+	$before_115();
+	$GLOBALS['nw_sent'] = [];
+	$r = $press();
+	$GLOBALS['ys_filter_overrides'] = $keep;
+	$check( true === $r['success'] && 1 === count( $builds() ) && NW_ORDER_NO !== $labels()[0][0] && [ ...$asks, 'create ' . $builds()[0] ] === $calls(), "F12 1.1.4 已經請店家核對過（{$case}）：更新後再按一次，用新的編號建立", $diag( $r ) );
+}
+
+// 5 分鐘從第一次請店家核對起算：中途再按不會往後延。
+$unheard( $found( [ 'StoreID' => '111111' ] + NW_COD ) );
+$said = $again()['message'];
+$wait( 200 );
+$f11 = [ $press()['message'] ];
+$wait( 99 );
+$f11[] = $press()['message'];
+$check( [ $said, $said ] === $f11 && [] === $builds() && $free(), 'F11 請店家核對之後 200 秒、299 秒再按：都是同一句，不送', $diag( $said, $f11 ) );
+$wait( 1 );
+$r = $press();
+$check( true === $r['success'] && 1 === count( $builds() ) && NW_ORDER_NO !== $labels()[0][0], 'F11 滿 300 秒再按：用新的編號建立，中途按過的不往後延', $diag( $r ) );
+// 剛請店家核對過、這次藍新查不到或沒有回覆：一樣不送，訂單不鎖住。
+foreach ( [ '沒有回覆' => $timeout, '查無' => $none, '系統異常' => $refused( '1108', '系統異常，無法查詢' ) ] as $case => $query ) {
+	$unheard( $found( [ 'StoreID' => '111111' ] + NW_COD ) );
+	$said = $again()['message'];
+	$GLOBALS['nw_reply']['queryShipment'] = $query;
+	$r = $press();
+	$check( false === $r['success'] && [] === $builds() && $free() && $said === $r['message'], "F11 5 分鐘內再按、查詢{$case}：同一句，不送，訂單沒有鎖住", $diag( $said, $r ) );
+}
+// 藍新說編號已經有了、查無（請店家核對）的那一種。
+$unheard( $none, $refused( '1103', '商店訂單編號已存在' ) );
+$said = $again()['message'];
+$GLOBALS['nw_reply']['createShipment'] = $made( NW_COD['TradeNo'] );
+$GLOBALS['nw_sent'] = [];
+$r = [ $press()['message'] ];
+$wait( 299 );
+$r[] = $press()['message'];
+$check( [ $said, $said ] === $r && [] === $builds() && $free(), 'F11 藍新說編號已經有了、又查無：5 分鐘內再按是同一句，不送', $diag( $said, $r ) );
+$wait( 1 );
+$r = $press();
+$check( true === $r['success'] && 1 === count( $builds() ) && NW_ORDER_NO !== $labels()[0][0], 'F11 同上，滿 300 秒：用新的編號建立', $diag( $r ) );
+// YS CART 給的是另一個編號的那一種。
+$unheard( $found( NW_COD ) );
+$own = $GLOBALS['ys_filter_overrides'];
+$GLOBALS['ys_filter_overrides'] = [ 'ys_ec_shipping_merchant_trade_no' => static fn ( $number ) => $number ];
+$said = $again()['message'];
+$r    = $press();
+$GLOBALS['ys_filter_overrides'] = $own;
+$check( false === $r['success'] && [] === $builds() && $free() && $said === $r['message'], 'F11 YS CART 給的是另一個編號：5 分鐘內再按是同一句，不送', $diag( $said, $r ) );
 
 // 建好、店家取消過的物流單：用新的編號另外建立，不接回取消的那一張。
 $db = $order( null );

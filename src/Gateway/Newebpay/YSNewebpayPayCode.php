@@ -14,6 +14,9 @@ defined( 'ABSPATH' ) || exit;
  *   - 單筆交易查詢（4.3.2 註 2，p.57）：PayInfo（代碼；三段條碼用逗號連接；ATM 是「(銀行代碼)帳號」）、ExpireDate（yyyy-mm-dd hh:mm:ss）。
  */
 final class YSNewebpayPayCode {
+	/** 交易狀態（TradeStatus）：還沒有付款（手冊 4.3.2）。 */
+	public const NOT_PAID = '0';
+
 	/** ATM 帳號、超商代碼，或三段條碼（用 | 連接）；沒有就回空字串。 */
 	public static function pay_no( array $payload ): string {
 		// 付款通知裡的付款人帳號末五碼（PayerAccount5Code）不是繳費帳號，不拿來當代碼，免得付款後蓋掉原本的帳號。

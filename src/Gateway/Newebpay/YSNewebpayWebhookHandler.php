@@ -962,7 +962,8 @@ final class YSNewebpayWebhookHandler {
 
 		$detail = [
 			'payment_type'       => self::canonical_payment_type( $payment_type, $gateway_id ),
-			'trade_status'       => (string) ( $payload['Status'] ?? '' ),
+			// 取號完成的 Status 也是 SUCCESS，那只表示取到號碼；和付款對帳查回來的一樣記成未付款。
+			'trade_status'       => 'pending_offline' === self::map_status( $payload ) ? YSNewebpayPayCode::NOT_PAID : (string) ( $payload['Status'] ?? '' ),
 			'trade_no'           => $trade_no,
 			'mer_trade_no'       => YSNewebpayClient::extract_result_value( $payload, 'MerchantOrderNo' ),
 			'gateway_trade_no'   => $trade_no,

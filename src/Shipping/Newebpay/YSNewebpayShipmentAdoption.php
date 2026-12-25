@@ -103,8 +103,8 @@ final class YSNewebpayShipmentAdoption {
 		return [ self::UNCLEAR, $why . '請稍後按「重新建立物流單」，會用同一個編號再查一次，不會多建立一張。' ];
 	}
 
-	/** 取貨不付款只能用付款的編號，換不了新的；貨到付款請店家核對過，再按一次會用新的編號。 */
+	/** 取貨不付款只能用付款的編號，換不了新的；貨到付款請店家核對過，5 分鐘後再按會用新的編號（YSNewebpayShipmentHistory）。 */
 	public static function next_step( bool $cod, string $fix = '這一次付款在藍新不能再建立另一張，請到藍新後台處理那張物流單，或改用其他物流方式出貨。' ): string {
-		return $cod ? '請先到藍新後台核對那張物流單；確定不用它了，再按一次建立，會用新的編號另外建立。' : $fix;
+		return $cod ? '請先到藍新後台核對那張物流單；確定不用它了，5 分鐘後再按一次建立，會用新的編號另外建立。' : $fix;
 	}
 }

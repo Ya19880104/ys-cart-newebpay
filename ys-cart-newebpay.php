@@ -3,7 +3,7 @@
  * Plugin Name: YS CART - NewebPay
  * Plugin URI: https://github.com/Ya19880104/ys-cart-newebpay
  * Description: 讓 YS CART 使用藍新金流付款與藍新超商取貨物流。
- * Version: 1.1.4
+ * Version: 1.1.5
  * Author: YangSheep
  * Author URI: https://yangsheep.com.tw
  * Requires PHP: 8.2
@@ -13,7 +13,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'YS_CART_NEWEBPAY_VERSION', '1.1.4' );
+define( 'YS_CART_NEWEBPAY_VERSION', '1.1.5' );
 define( 'YS_CART_NEWEBPAY_FILE', __FILE__ );
 define( 'YS_CART_NEWEBPAY_DIR', plugin_dir_path( __FILE__ ) );
 define( 'YS_CART_NEWEBPAY_URL', plugin_dir_url( __FILE__ ) );

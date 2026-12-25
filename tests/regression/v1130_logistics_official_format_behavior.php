@@ -13,6 +13,7 @@
  *   R  回傳：七支的回應與貨態通知照手冊的欄位解得開；查詢回來的貨態代碼交得到 YS CART。
  *      選完門市回來的那一頁由外掛自己輸出：先送 text/html 再送內容，瀏覽器才會執行裡面的 script。
  *   M  門市地圖開不起來：顧客看到的是一句中文，不是藍新的原始資料；店家在日誌與設定頁看得到藍新的代碼。
+ *   B  後台訂單頁更換門市：地圖記得是替哪一張訂單開的，回來時把訂單編號一起交給訂單頁。
  *   O  以前留下的物流單：查詢與列印不會出錯。
  *   S  設定頁「物流方式」分頁印得出那行紅字（給 --core 才跑）。
  *
@@ -88,12 +89,13 @@ namespace {
 	use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayStoreMapCheck as Check;
 	use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayStoreSelector as Selector;
 
-	$opts = getopt( '', [ 'root:', 'core:' ] );
+	$opts = getopt( '', [ 'root:', 'core:', 'order-page:' ] );
 	$root = rtrim( str_replace( '\\', '/', (string) ( $opts['root'] ?? dirname( __DIR__, 2 ) ) ), '/' );
 	$core = rtrim( str_replace( '\\', '/', (string) ( $opts['core'] ?? '' ) ), '/' );
 	define( 'ABSPATH', __DIR__ . '/' );
 	define( 'MINUTE_IN_SECONDS', 60 );
-	define( 'YS_ECOMMERCE_VERSION', '3.0.6' );
+	// --order-page=<YS CART 版本>：只印出後台更換門市回來的那一頁（子程序用）。
+	define( 'YS_ECOMMERCE_VERSION', (string) ( $opts['order-page'] ?? '3.0.6' ) );
 	define( 'YS_CART_NEWEBPAY_VERSION', '1.1.3' );
 
 	final class PageDrawn extends \RuntimeException {}
@@ -103,7 +105,8 @@ namespace {
 		public function get_error_message(): string { return $this->message; }
 	}
 	final class WP_REST_Request {
-		public function __construct( private array $params ) {}
+		public function __construct( private array $params, private array $headers = [] ) {}
+		public function get_header( string $key ): ?string { return $this->headers[ $key ] ?? null; }
 		public function get_params(): array { return $this->params; }
 		public function get_body(): string { return http_build_query( $this->params ); }
 	}
@@ -127,6 +130,7 @@ namespace {
 	$GLOBALS['nw'] = [ 'http' => [], 'reply' => null, 'transients' => [], 'uuid' => 0, 'can' => false ];
 
 	function __( string $text, string $domain = '' ): string { return $text; }
+	function esc_html__( string $text, string $domain = '' ): string { return esc_html( $text ); }
 	function esc_html( mixed $v ): string { return htmlspecialchars( (string) $v, ENT_QUOTES, 'UTF-8' ); }
 	/** 選完門市回來的頁面：先算要回去的網址，最後才印本站網址；印到本站網址時停下，門市資料與標頭都已送出。 */
 	function esc_url_raw( string $url ): string { return $GLOBALS['nw']['back_to'] = $url; }
@@ -141,6 +145,8 @@ namespace {
 	function is_email( string $v ): bool { return false !== filter_var( $v, FILTER_VALIDATE_EMAIL ); }
 	function absint( mixed $v ): int { return abs( (int) $v ); }
 	function rest_url( string $path = '' ): string { return 'https://shop.example/wp-json/' . $path; }
+	function wp_parse_url( string $url, int $part = -1 ): mixed { return parse_url( $url, $part ); }
+	function admin_url( string $path = '' ): string { return 'https://shop.example/wp-admin/' . $path; }
 	function home_url( string $path = '' ): string { return 'https://shop.example' . $path; }
 	function get_option( string $name, mixed $default = false ): mixed { return 'admin_email' === $name ? 'owner@shop.example' : $default; }
 	function wp_json_encode( mixed $v, int $flags = 0 ): string|false { return json_encode( $v, $flags ); }
@@ -542,6 +548,51 @@ namespace {
 		$GLOBALS['nw']['reply'] = $reply( 302, '' );
 		$got = $ask_map( $method );
 		$check( [] === $after && true === $got['success'] && $asked + 1 === count( $GLOBALS['nw']['http'] ), 'M15 once the API settings change the old line is gone and the next customer is asked anew', [ $after, $got['success'], $asked ] );
+	} );
+
+	// ── B：後台訂單頁更換門市 ─────────────────────────────────────────────────────────────────────────
+	$order_page = 'https://shop.example/wp-admin/admin.php?page=ys-ec-orders&action=view&id=57';
+	/** 在後台訂單頁按「重選超商」：回 [ 地圖記住的資料, 選完門市交回來的資料 ]。 */
+	$from_order = static function ( array $body, string $referer ) use ( $reset, $reply, $answer, $store, $method, $plugin, $open ): array {
+		$reset();
+		$GLOBALS['nw']['reply'] = $reply( 302, '' );
+		$form  = $plugin->newebpay_map_url( new WP_REST_Request( [ 'shipping_id' => $method ] + $body, '' === $referer ? [] : [ 'referer' => $referer ] ) )->get_data()['data'];
+		$asked = json_decode( $open( (string) ( $form['fields']['EncryptData_'] ?? '' ) ), true ) ?: [];
+		$saved = get_transient( 'ys_ec_newebpay_map_' . ( $asked['ExtraData'] ?? '' ) );
+		return [ is_array( $saved ) ? $saved : [], $answer( [ 'MerchantOrderNo' => $asked['MerchantOrderNo'] ?? '', 'ExtraData' => $asked['ExtraData'] ?? '' ] + $store, 'SUCCESS', '', true ) ];
+	};
+	if ( isset( $opts['order-page'] ) ) {
+		Selector::handle_store_callback( new WP_REST_Request( $from_order( [ 'context' => 'admin' ], $order_page )[1] ) );
+		exit( 3 );
+	}
+	$cell( 'B1', static function () use ( $check, $from_order, $order_page ): void {
+		$kept = [];
+		foreach ( [
+			'the page it was sent from'      => [ [ 'context' => 'admin' ], $order_page ],
+			'the number in the request wins' => [ [ 'context' => 'admin', 'order_id' => '61' ], $order_page ],
+			'another admin page'             => [ [ 'context' => 'admin' ], 'https://shop.example/wp-admin/admin.php?page=ys-ec-subscriptions&action=view&id=57' ],
+			'no page, no number'             => [ [ 'context' => 'admin' ], '' ],
+			'an odd number'                  => [ [ 'context' => 'admin' ], 'https://shop.example/wp-admin/admin.php?page=ys-ec-orders&id[]=57' ],
+			'the checkout page'              => [ [], 'https://shop.example/checkout/?page=ys-ec-orders&id=57' ],
+		] as $case => [ $body, $referer ] ) {
+			$saved         = $from_order( $body, $referer )[0];
+			$kept[ $case ] = [ $saved['context'] ?? '', $saved['order_id'] ?? 0 ];
+		}
+		$check( [ 'the page it was sent from' => [ 'admin', 57 ], 'the number in the request wins' => [ 'admin', 61 ], 'another admin page' => [ 'admin', 0 ], 'no page, no number' => [ 'admin', 0 ], 'an odd number' => [ 'admin', 0 ], 'the checkout page' => [ '', 0 ] ] === $kept,
+			'B1 the map opened in the order page remembers which order it is for; the checkout page has none', $kept );
+	} );
+	$cell( 'B2', static function () use ( $check, $root ): void {
+		$pages = [];
+		foreach ( [ '3.0.5', '3.0.6', '3.0.7' ] as $version ) {
+			$process = proc_open( [ PHP_BINARY, '-n', '-d', 'sys_temp_dir=' . sys_get_temp_dir(), '-d', 'extension_dir=' . ini_get( 'extension_dir' ), '-d', 'extension=openssl', '-d', 'extension=mbstring', __FILE__, '--root=' . $root, '--order-page=' . $version ], [ 1 => [ 'pipe', 'w' ], 2 => [ 'pipe', 'w' ] ], $pipes, $root, null, [ 'bypass_shell' => true ] );
+			$out     = (string) stream_get_contents( $pipes[1] );
+			$err     = (string) stream_get_contents( $pipes[2] );
+			$pages[ $version ] = [ proc_close( $process ), $err, $out, 1 === preg_match( '/\bvar store = (\{.*\});/', $out, $m ) ? json_decode( $m[1], true ) : null, 1 === preg_match( '/\bvar replies = (true|false);/', $out, $m ) ? $m[1] : '' ];
+		}
+		$wrong = array_filter( $pages, static fn ( array $p ): bool => 0 !== $p[0] || '' !== $p[1] || 57 !== ( $p[3]['order_id'] ?? null ) || '123456' !== ( $p[3]['store_id'] ?? null ) || '台北門市' !== ( $p[3]['store_name'] ?? null )
+			|| ! str_contains( $p[2], 'var orderId = 57;' ) || [] !== array_filter( [ '門市選擇完成，正在關閉視窗...', '門市沒有改成功，請回訂單頁再選一次。', '沒有收到訂單頁的回覆。請回訂單頁看目前的取貨門市；還沒有換的話，請再選一次。' ], static fn ( string $said ): bool => ! str_contains( $p[2], 'say(' . json_encode( $said ) . ')' ) ) || str_contains( $p[2], 'ys_ec_selected_store' ) || str_contains( $p[2], 'location.replace' ) );
+		$check( [] === $wrong, 'B2 the page after choosing a store hands the store and the order number to the order page', $wrong );
+		$check( [ '3.0.5' => 'false', '3.0.6' => 'false', '3.0.7' => 'true' ] === array_map( static fn ( array $p ): string => $p[4], $pages ), 'B3 only from YS CART 3.0.7 on it waits for the answer of the order page', array_map( static fn ( array $p ): string => $p[4], $pages ) );
 	} );
 
 	// ── O：以前留下的物流單 ───────────────────────────────────────────────────────────────────────────

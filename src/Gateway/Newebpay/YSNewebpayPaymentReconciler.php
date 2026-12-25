@@ -85,9 +85,10 @@ final class YSNewebpayPaymentReconciler implements YSPaymentReconcilerInterface 
 
 	/**
 	 * 付款失敗或已取消，請 YS CART 關單。待付款的訂單，YS CART 核對金額（看回覆的最外層，藍新放在 Result 裡）與藍新交易編號都和訂單
-	 * 相同才收下，不收的會一直停在待付款。核對不過的兩種改回「沒有付款」，由 YS CART 照等候次數關單：
+	 * 相同才收下，不收的會一直停在待付款。核對不過的三種改回「沒有付款」，由 YS CART 照等候次數關單：
 	 *   - 訂單總額有小數，送給藍新的是取整後的金額；
-	 *   - 訂單的交易編號欄還是商店訂單編號（ATM、超商代碼、條碼，以及 1.1.2 以前建立的付款）。
+	 *   - 訂單的交易編號欄還是商店訂單編號（ATM、超商代碼、條碼，以及 1.1.2 以前建立的付款）；
+	 *   - 付款明細裡留著別的藍新交易編號（先前那一次的），YS CART 也拿它來比。
 	 *
 	 * 兩種狀態都回「取消」：期限到了一樣關單；期限內顧客回到本站時，YS CART 會讓訂單留在待付款並開放重新付款，
 	 * 回「失敗」則會馬上關單。
@@ -97,9 +98,10 @@ final class YSNewebpayPaymentReconciler implements YSPaymentReconcilerInterface 
 	private function not_paid( object $order, YSPaymentDetailDTO $payment_detail, array $data ): YSPaymentReconcileResult {
 		$message  = '向藍新查詢：付款失敗或已取消。';
 		$amount   = YSNewebpayClient::extract_result_value( $data, 'Amt' );
-		$trade_no = (string) ( $order->gateway_trade_no ?? '' );
+		$detail   = json_decode( (string) ( $order->payment_detail ?? '' ), true );
+		$held     = array_filter( [ $order->gateway_trade_no ?? '', $detail['trade_no'] ?? '', $detail['gateway_trade_no'] ?? '' ], static fn ( mixed $number ): bool => is_scalar( $number ) && '' !== (string) $number );
 		if ( (float) $amount !== (float) ( $order->total ?? 0 )
-			|| ! in_array( $trade_no, [ '', YSNewebpayClient::extract_result_value( $data, 'TradeNo' ) ], true ) ) {
+			|| [] !== array_diff( $held, [ YSNewebpayClient::extract_result_value( $data, 'TradeNo' ) ] ) ) {
 			return YSPaymentReconcileResult::hold( $message, $payment_detail, $data )->with_observation( [ 'return_state' => 'unpaid', 'kind' => 'unpaid' ] );
 		}
 		return YSPaymentReconcileResult::failed( $payment_detail, 'cancelled', $message, [ 'TradeAmt' => $amount ] + $data );

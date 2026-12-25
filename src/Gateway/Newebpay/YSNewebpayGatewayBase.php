@@ -781,8 +781,16 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 		return $this->client_instance;
 	}
 
+	/** 刷卡的付款方式送給藍新的交易有效秒數（TradeLimit）；沒有設定就不送，藍新不限制。 @return array<string,string> */
+	protected function card_time_limit(): array {
+		$seconds = (string) YSNewebpaySettings::clean_time_limit( 'credit_seconds', YSNewebpaySettings::get( 'credit_seconds' ) );
+
+		return '' !== $seconds ? [ 'TradeLimit' => $seconds ] : [];
+	}
+
+	/** 繳費有效期限（ExpireDate）。藍新把取號那一天算第 1 天、最多 180 天，所以最晚是 179 天後的那一天。 */
 	protected function expire_date_from_setting( string $alias ): string {
-		$days = max( 1, (int) YSNewebpaySettings::get( $alias, '3' ) );
+		$days = min( 179, max( 1, (int) YSNewebpaySettings::get( $alias, '3' ) ) );
 
 		return wp_date( 'Ymd', time() + ( $days * DAY_IN_SECONDS ) );
 	}

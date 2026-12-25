@@ -96,6 +96,9 @@ final class Plugin {
 		// 顧客到付款頁沒付就離開，過 YS CART 的等候時間可以重新付款；沒有入帳的付款留 YS CART 讀得到的紀錄（YSNewebpayLatePaid）。
 		add_filter( 'ys_ec_redirect_late_success_recorded', [ YSNewebpayLatePaid::class, 'declare_recorded' ], 10, 3 );
 		add_filter( 'ys_ec_payment_late_success_keys', [ YSNewebpayLatePaid::class, 'contribute_key' ] );
+		// ATM、超商代碼：告訴 YS CART 這兩種給的是繳費號碼、哪一筆還沒有繳（YS CART 3.0.7 起才會問）。
+		add_filter( 'ys_ec_offline_code_payment_methods', [ YSNewebpayLatePaid::class, 'contribute_code_methods' ] );
+		add_filter( 'ys_ec_payment_code_unpaid', [ YSNewebpayLatePaid::class, 'code_unpaid' ], 10, 4 );
 		add_action( 'ys_ec_order_paid', [ YSNewebpayLatePaid::class, 'on_order_paid' ], 10, 1 );
 	}
 
@@ -264,6 +267,7 @@ final class Plugin {
 		$shipping_id = sanitize_text_field( (string) ( $params['shipping_id'] ?? $params['shipping_method'] ?? '' ) );
 		$cart_scope  = self::sanitize_cart_scope( (string) ( $params['cart_scope'] ?? 'default' ) );
 		$return_url  = esc_url_raw( (string) ( $params['return_url'] ?? '' ) );
+		$in_admin    = 'admin' === ( $params['context'] ?? '' );
 
 		if ( ! $this->is_shipping_enabled() ) {
 			return YSRestResponder::error( 'provider_disabled', '藍新物流尚未啟用。' );
@@ -278,14 +282,29 @@ final class Plugin {
 		}
 
 		$refusal = YSNewebpayStoreMapCheck::refusal( $shipping_id );
-		$result  = '' === $refusal ? YSNewebpayStoreSelector::build_map_form_data( $shipping_id, $cart_scope, $return_url ) : false;
+		$result  = '' === $refusal ? YSNewebpayStoreSelector::build_map_form_data( $shipping_id, $cart_scope, $return_url, $in_admin ? 'admin' : '', $in_admin ? self::store_map_order_id( $request, $params ) : 0 ) : false;
 		if ( $result ) {
 			return YSRestResponder::success( 'map_url_ready', '', $result );
 		}
 
 		// 原因已寫進日誌與設定頁；顧客看到的是下一步。店家在訂單頁更換門市（context 是 admin）時直接看原因。
-		$for_store = '' !== $refusal && 'admin' === ( $params['context'] ?? '' ) && current_user_can( 'manage_options' );
+		$for_store = '' !== $refusal && $in_admin && current_user_can( 'manage_options' );
 		return YSRestResponder::error( 'map_url_failed', $for_store ? $refusal : __( '目前無法開啟門市地圖，請改用其他送貨方式，或稍後再試。', 'ys-cart-newebpay' ) );
+	}
+
+	/**
+	 * 後台訂單頁更換門市，是替哪一張訂單開的地圖。請求沒有帶訂單編號時，從按下去的那一頁的網址取。
+	 * 這個編號只跟著門市交回訂單頁，讓它核對還是不是同一張訂單；不拿來讀寫訂單。取不到時是 0。
+	 *
+	 * @param array<string,mixed> $params
+	 */
+	private static function store_map_order_id( \WP_REST_Request $request, array $params ): int {
+		if ( is_scalar( $params['order_id'] ?? null ) && absint( $params['order_id'] ) > 0 ) {
+			return absint( $params['order_id'] );
+		}
+
+		parse_str( (string) wp_parse_url( (string) $request->get_header( 'referer' ), PHP_URL_QUERY ), $page );
+		return 'ys-ec-orders' === ( $page['page'] ?? '' ) && is_string( $page['id'] ?? null ) ? absint( $page['id'] ) : 0;
 	}
 
 	private static function sanitize_cart_scope( string $scope ): string {

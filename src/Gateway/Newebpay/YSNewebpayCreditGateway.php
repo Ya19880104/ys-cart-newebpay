@@ -13,6 +13,6 @@ final class YSNewebpayCreditGateway extends YSNewebpayGatewayBase {
 	}
 
 	protected function get_mpg_options(): array {
-		return [ 'CREDIT' => '1' ];
+		return [ 'CREDIT' => '1' ] + $this->card_time_limit();
 	}
 }

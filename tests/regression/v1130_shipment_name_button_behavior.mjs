@@ -1,5 +1,5 @@
-// 1.1.3：訂單頁按「建立物流單」時收件人姓名太長（assets/js/admin/newebpay-order-shipment.js）。跑外掛真的腳本，頁面是替身。
-//   N1 名字太長：不開確認框、不送出，按鈕後面出現一行紅字，右下角也跳同一句；再按一次還是只有一行
+// 1.1.3：訂單頁按「建立物流單」時收件人姓名太長，或電話不是 10 碼（assets/js/admin/newebpay-order-shipment.js）。跑外掛真的腳本，頁面是替身。
+//   N1 姓名或電話藍新不收：不開確認框、不送出，按鈕後面出現一行紅字，右下角也跳同一句；再按一次還是只有一行
 //   N2 按到按鈕裡的圖示也一樣；鍵盤按下走的是同一個 click
 //   N3 其他按鈕、停用的按鈕、沒有給句子的頁面照原本的走
 //   N4 YS CART 沒有提供提示元件時，紅字照樣出現
@@ -32,7 +32,7 @@ function element(tag, id = '') {
 }
 
 /** 一頁訂單頁：data 是外掛給頁面的資料，core 是 YS CART 的提示元件。 */
-function load({ data = { nameRefusal: SENTENCE }, core = true, id = 'ys-ec-create-shipment' } = {}) {
+function load({ data = { refusal: SENTENCE }, core = true, id = 'ys-ec-create-shipment' } = {}) {
 	const page = { toasts: [], confirms: 0 };
 	const row = element('div');
 	const button = element('button', id);
@@ -85,7 +85,7 @@ const quiet = page.lines().length + page.toasts.length;
 page.button.disabled = true;
 page.press();
 check(quiet === 0 && page.lines().length === 0 && page.toasts.length === 0, 'N3 other buttons and a button that is turned off are left alone', [quiet, page.lines().length]);
-for (const [label, data] of [['no data', undefined], ['an empty sentence', { nameRefusal: '' }], ['something else', { nameRefusal: 5 }]]) {
+for (const [label, data] of [['no data', undefined], ['an empty sentence', { refusal: '' }], ['something else', { refusal: 5 }]]) {
 	page = load({ data });
 	if (data === undefined) page = load({ data: null });
 	page.press();

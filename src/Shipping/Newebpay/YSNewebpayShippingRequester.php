@@ -23,6 +23,9 @@ if ( ! class_exists( YSNewebpayHttp::class, false ) ) {
 if ( ! class_exists( YSNewebpayRecipientName::class, false ) ) {
 	require_once __DIR__ . '/YSNewebpayRecipientName.php';
 }
+if ( ! class_exists( YSNewebpayRecipientPhone::class, false ) ) {
+	require_once __DIR__ . '/YSNewebpayRecipientPhone.php';
+}
 if ( ! class_exists( YSNewebpayShipmentOrderNumber::class, false ) ) {
 	require_once __DIR__ . '/YSNewebpayShipmentOrderNumber.php';
 }
@@ -87,7 +90,7 @@ final class YSNewebpayShippingRequester {
 	}
 
 	/**
-	 * Core 在登記送出之前呼叫：Core 版本或介面不足、沒有授權號或格式不符、不是付款時的編號、收件人姓名太長就擲例外，
+	 * Core 在登記送出之前呼叫：Core 版本或介面不足、沒有授權號或格式不符、不是付款時的編號、收件人姓名太長、電話不是 10 碼就擲例外，
 	 * Core 判「送出前拒絕」、什麼都沒送。
 	 *
 	 * @param array<string,mixed> $order_data
@@ -114,7 +117,8 @@ final class YSNewebpayShippingRequester {
 		}
 		$number_refusal = $this->is_cod_order( $order_data ) ? '' : YSNewebpayShipmentOrderNumber::refusal( (int) ( $order_data['order_id'] ?? 0 ), $granted );
 
-		return '' !== $number_refusal ? $number_refusal : YSNewebpayRecipientName::refusal( (string) ( $order_data['receiver_name'] ?? '' ) );
+		return '' !== $number_refusal ? $number_refusal : YSNewebpayRecipientName::refusal( (string) ( $order_data['receiver_name'] ?? '' ) )
+			. YSNewebpayRecipientPhone::refusal( (string) ( $order_data['receiver_phone'] ?? '' ) );
 	}
 
 	/**
@@ -145,7 +149,7 @@ final class YSNewebpayShippingRequester {
 			'MerchantOrderNo' => $merchant_order_no,
 			'TradeType'       => $is_cod ? '1' : $this->shipping->get_trade_type(),
 			'UserName'        => YSNewebpayRecipientName::clean( (string) ( $order_data['receiver_name'] ?? '' ) ),
-			'UserTel'         => preg_replace( '/[^0-9]/', '', (string) ( $order_data['receiver_phone'] ?? '' ) ),
+			'UserTel'         => YSNewebpayRecipientPhone::clean( (string) ( $order_data['receiver_phone'] ?? '' ) ),
 			'UserEmail'       => $this->resolve_email( $order_data ),
 			'StoreID'         => sanitize_text_field( (string) ( $order_data['receiver_store_id'] ?? '' ) ),
 			'Amt'             => (string) max( 0, absint( $order_data['product_amount'] ?? 0 ) ),
@@ -222,6 +226,7 @@ final class YSNewebpayShippingRequester {
 
 	/**
 	 * 貨到付款再建立：先用先前送過的編號向藍新查。已經建好、是這張訂單的就接回；和訂單對不上的請店家核對，都不建立第二張。
+	 * 剛請店家核對過（5 分鐘內）又按的，再寫一次同一句，不送。
 	 * 先付款的單不用先查：只能用付款的編號，藍新已經有就會擋下。
 	 *
 	 * @param array<string,mixed> $params 這次建單要送出的欄位。
@@ -234,19 +239,28 @@ final class YSNewebpayShippingRequester {
 		}
 		$granted = (string) $params['MerchantOrderNo'];
 		$wanted  = YSNewebpayShipmentHistory::reusable( $numbers );
-		foreach ( $numbers as [ $number, $asked ] ) {
+		foreach ( $numbers as [ $number, $asked, $told ] ) {
 			$answer = $this->client->query_shipment( [ 'MerchantOrderNo' => $number, 'TimeStamp' => (string) time() ] );
+			$logged = [ 'order_id' => $order_id, 'merchant_order_no' => $number, 'query_code' => (string) ( $answer['status'] ?? '' ), 'query_http_status' => (int) ( $answer['http_status'] ?? 0 ) ];
 			// 沒有填 API 設定時建單也送不出去，由建單寫原因。
-			if ( YSNewebpayShipmentAdoption::not_found( $answer ) || 'CONFIG_ERROR' === (string) ( $answer['status'] ?? '' ) ) {
+			if ( 'CONFIG_ERROR' === $logged['query_code'] ) {
+				continue;
+			}
+			if ( YSNewebpayShipmentAdoption::not_found( $answer ) ) {
+				if ( '' !== $told ) {
+					return $this->not_sent( $told, $logged );
+				}
 				continue;
 			}
 			[ $verdict, $reason ] = YSNewebpayShipmentAdoption::check( $answer, [ 'MerchantOrderNo' => $number ] + $params, '', $order_id );
-			$found  = sprintf( YSNewebpayShipmentHistory::FOUND, $number );
-			$logged = [ 'order_id' => $order_id, 'merchant_order_no' => $number, 'query_code' => (string) ( $answer['status'] ?? '' ), 'query_http_status' => (int) ( $answer['http_status'] ?? 0 ) ];
+			$found = sprintf( YSNewebpayShipmentHistory::FOUND, $number );
 			if ( YSNewebpayShipmentAdoption::ADOPT === $verdict ) {
 				if ( $number === $granted ) {
 					YSLogger::info( 'newebpay_shipping', '重新建立前先向藍新查詢，藍新已經有這張物流單，接回這張訂單', $logged );
 					return $this->adopted( $number, (array) $answer['data'], $order_id );
+				}
+				if ( str_contains( $told, YSNewebpayShipmentHistory::LOST ) ) {
+					return $this->not_sent( $told, $logged );
 				}
 				$message = $found . '，內容和這張訂單相同' . match ( true ) {
 					! defined( YSShippingDispatchAuthority::class . '::MERCHANT_TRADE_NO_FILTER' ) => '，沒有另外建立。這個版本的 YS CART 不能接回，請把 YS CART 更新到 3.0.2.1.6 以上，' . YSNewebpayShipmentHistory::REUSE,
@@ -255,6 +269,9 @@ final class YSNewebpayShippingRequester {
 					default             => '，沒有另外建立。' . YSNewebpayShipmentHistory::REUSE,
 				};
 				return $this->not_sent( $message, $logged );
+			}
+			if ( '' !== $told ) {
+				return $this->not_sent( YSNewebpayShipmentAdoption::REFUSE === $verdict ? $found . '。' . $reason : $told, $logged );
 			}
 			if ( $asked ) {
 				// 請店家核對過了，店家還是要建立。
@@ -278,9 +295,9 @@ final class YSNewebpayShippingRequester {
 		return null;
 	}
 
-	/** 藍新已經有先前的物流單、這次什麼都沒送：放開訂單，請店家照句子處理。 @param array<string,mixed> $logged @return array<string,mixed> */
+	/** 先前那張物流單要店家先處理、這次什麼都沒送：放開訂單，請店家照句子處理。 @param array<string,mixed> $logged @return array<string,mixed> */
 	private function not_sent( string $message, array $logged ): array {
-		YSLogger::error( 'newebpay_shipping', '重新建立前先向藍新查詢，藍新已經有先前的物流單，沒有送出', $logged + [ 'message' => $message ] );
+		YSLogger::error( 'newebpay_shipping', '重新建立前先向藍新查詢，先前的物流單要請店家核對，沒有送出', $logged + [ 'message' => $message ] );
 
 		return [ 'success' => false, 'outcome' => 'provider_failed', 'message' => $message ];
 	}

@@ -81,8 +81,8 @@ $paid     = static fn ( string $order_no, string $trade, int $amount = 1000, str
 	'Result' => [ 'MerchantID' => NW_MID, 'Amt' => $amount, 'TradeNo' => $trade, 'MerchantOrderNo' => $order_no, 'RespondType' => 'JSON', 'PaymentType' => $type, 'PayTime' => '2026-12-23 09:15:00', 'RespondCode' => '00', 'EscrowBank' => 'HNCB' ],
 ];
 $records  = static fn ( int $id ): array => Late::records( p_detail_of( $id ) );
-/** 店家信：YS CART 寄的（帶 subscription_id 這個欄位）與藍新寄的。 */
-$mails    = static fn ( int $id, bool $core ): int => count( array_filter( Mail::$sent, static fn ( array $mail ): bool => 'admin_payment_settlement_unresolved' === $mail[1] && $id === $mail[2] && $core === array_key_exists( 'subscription_id', $mail[3] ) ) );
+/** 店家信：YS CART 寄的，和藍新自己寄的（「收到的情況」那一格開頭是「收到藍新付款通知」）。 */
+$mails    = static fn ( int $id, bool $core ): int => count( array_filter( Mail::$sent, static fn ( array $mail ): bool => 'admin_payment_settlement_unresolved' === $mail[1] && $id === $mail[2] && $core !== str_starts_with( (string) ( $mail[3]['last_observation'] ?? '' ), '收到藍新付款通知' ) ) );
 $day      = 86400;
 $facts    = static fn ( int $id ): array => [ 'row' => array_diff_key( O::$rows[ $id ] ?? [], [ 'payment_detail' => 1 ] ), 'detail' => array_diff_key( p_detail_of( $id ), [ 'ys_payment_dispatch' => 1 ] ), 'mails' => count( Mail::$sent ), 'logs' => array_slice( \YangSheep\Ecommerce\Utils\YSLogger::$entries, -3 ) ];
 
@@ -135,14 +135,14 @@ Store::$before_mutate = null;
 $check( ! $made && 'OTHER933' === O::$rows[933]['gateway_trade_no'] && ! isset( p_detail_of( 933 )['newebpay_merchant_order_no'] ), 'B an order whose trade number column belongs to something else gets no payment form', $facts( 933 ) );
 $declared = static fn ( mixed $value,string $provider, string $gateway ): mixed => apply_filters( 'ys_ec_redirect_late_success_recorded', $value, $provider, $gateway );
 $others   = [];
-foreach ( [ ...NW_CODE, 'ys_ec_newebpay_unknown', '' ] as $gateway ) {
+foreach ( [ 'ys_ec_newebpay_barcode', 'ys_ec_newebpay_unknown', '' ] as $gateway ) {
 	$others[ 'newebpay|' . $gateway ] = $declared( false, 'newebpay', $gateway );
 }
 $others['ecpay']           = $declared( false, 'ecpay', 'ys_ec_ecpay_credit' );
 $others['ecpay|newebpay']  = $declared( false, 'ecpay', 'ys_ec_newebpay_credit' );
 $check( [] === array_filter( $others ) && true === $declared( true, 'ecpay', 'ys_ec_ecpay_credit' )
-	&& true === $declared( false, 'newebpay', 'ys_ec_newebpay_credit' ) && true === $declared( false, 'newebpay', 'ys_ec_newebpay_installment' ),
-	'B only the four newebpay methods paid on the spot are declared; codes and other providers keep what they had', $others );
+	&& [] === array_filter( [ ...array_values( NW_REDIRECT ), NW_CODE['Atm'], NW_CODE['Cvs'] ], static fn ( string $gateway ): bool => true !== $declared( false, 'newebpay', $gateway ) ),
+	'B the four newebpay methods paid on the spot, ATM and convenience store codes are declared; barcodes and other providers keep what they had', $others );
 
 // ── C：已付款但金額不符 ─────────────────────────────────────────────────────────────────────────────
 $reset();

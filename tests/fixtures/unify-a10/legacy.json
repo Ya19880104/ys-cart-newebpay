@@ -33,6 +33,14 @@
             "cases_repinned": 2,
             "reason": "「回呼網址」分頁的「物流通知」下方多一行灰字「請把這個網址提供給藍新客服登記，配送中、到店的狀態才會自動更新；沒有登記時，可以在訂單頁按「查詢狀態」。」。拿掉這一行後與上一版釘值逐位元組相同；其餘內容不變。",
             "scope": "callbacks-empty、callbacks-configured 的 sha256、output_bytes（各 +190）、output_lf（各 +1）；其餘 13 格與 parent 不變。"
+        },
+        {
+            "date": "2026-12-24",
+            "branch": "release/1.1.5-1224",
+            "core": "75645e97",
+            "cases_repinned": 2,
+            "reason": "「金流方式」分頁最下面多四格：刷卡交易時間（秒）、ATM／超商代碼／超商條碼繳費期限（天）。拿掉這四格後與上一版釘值逐位元組相同；其餘內容不變。",
+            "scope": "payment-empty、payment-configured 的 sha256、output_bytes（+1899、+1899）、output_lf（+21、+21）；其餘 13 格與 parent 不變。"
         }
     ],
     "page": "ys-provider-newebpay",
@@ -104,10 +112,10 @@
                 "tab": "payment"
             },
             "status": 200,
-            "sha256": "fdc9cff2177bad8a61f5ac1967141c332d1c7b9854dbfc2726f365f2261e2fd6",
-            "output_bytes": 5525,
+            "sha256": "2689cc6d9421a5ad082da8efd8c2d3346ffb749c92940959b87316527ca84022",
+            "output_bytes": 7424,
             "output_crlf": 0,
-            "output_lf": 132
+            "output_lf": 153
         },
         {
             "id": "payment-configured",
@@ -137,10 +145,10 @@
                 "saved": "1"
             },
             "status": 200,
-            "sha256": "27a8a7b051ecc42d6f80fd6c85bb44e7d5dc78ca267996a14f547867377e23ab",
-            "output_bytes": 5570,
+            "sha256": "d9e098084a639c4ce2409ad59bd94e893b85fa09676f115b2f592e15a17d86c7",
+            "output_bytes": 7469,
             "output_crlf": 0,
-            "output_lf": 132
+            "output_lf": 153
         },
         {
             "id": "shipping-empty",

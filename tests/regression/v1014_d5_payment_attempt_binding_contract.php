@@ -1230,6 +1230,11 @@ namespace YangSheep\YSCartNewebpay\Gateway\Newebpay {
 			return $default;
 		}
 
+		/** 沒有設定刷卡秒數。 */
+		public static function clean_time_limit( string $alias, string $value ): ?string {
+			return $value;
+		}
+
 		public static function is_method_enabled( string $method_key ): bool {
 			return \D5::$provider_on && \D5::$methods_on;
 		}

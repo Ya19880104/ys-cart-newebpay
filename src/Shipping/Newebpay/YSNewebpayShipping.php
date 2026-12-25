@@ -8,6 +8,9 @@ use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpaySettings;
 defined( 'ABSPATH' ) || exit;
 
 abstract class YSNewebpayShipping implements YSShippingInterface {
+	/** 沒有存過基本運費時收的金額（元）。 */
+	private const DEFAULT_BASE_FEE = 60;
+
 	protected string $id = '';
 	protected string $title = '';
 	protected string $type = 'cvs';
@@ -68,7 +71,12 @@ abstract class YSNewebpayShipping implements YSShippingInterface {
 			return 0.0;
 		}
 
-		return (float) $this->get_option( 'base_fee', 60 );
+		return (float) $this->get_option( 'base_fee', self::DEFAULT_BASE_FEE );
+	}
+
+	/** 沒有存過基本運費時的實收金額；只給核心「物流設置」顯示，不影響收費。 */
+	public function default_base_fee(): float {
+		return (float) self::DEFAULT_BASE_FEE;
 	}
 
 	public function get_free_threshold(): float {
@@ -96,7 +104,7 @@ abstract class YSNewebpayShipping implements YSShippingInterface {
 			'base_fee'       => [
 				'type'    => 'number',
 				'label'   => '基本運費',
-				'default' => '60',
+				'default' => (string) self::DEFAULT_BASE_FEE,
 				'desc'    => '此物流方式的固定運費。',
 			],
 			'free_threshold' => [

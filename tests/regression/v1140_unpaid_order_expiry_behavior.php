@@ -59,5 +59,15 @@ foreach ( [ 992 => 'ys_ec_newebpay_atm', 993 => 'ys_ec_newebpay_credit' ] as $id
 	$check( $unpaid === $got, "B2 {$gateway}: an order whose trade number column still holds the merchant order number waits as unpaid instead of getting stuck", $got );
 }
 
+// 1.1.5：YS CART 核對時，付款明細裡的兩個交易編號也算。留著別的編號（先前那一次的、舊版寫的）一樣改回「沒有付款」。
+foreach ( [ 994 => 'trade_no', 995 => 'gateway_trade_no' ] as $id => $key ) {
+	$seed( $id, 'ys_ec_newebpay_credit', [ 'gateway_trade_no' => '' ], [ $key => '26122218000000001' ] );
+	$got = $ask( $id, '2' );
+	$check( $unpaid === $got, "B3 the payment detail ({$key}) still holds another newebpay trade number: the order waits as unpaid instead of getting stuck", $got );
+}
+$seed( 996, 'ys_ec_newebpay_credit', [ 'gateway_trade_no' => '26122218000000996' ], [ 'trade_no' => '26122218000000996', 'gateway_trade_no' => '26122218000000996' ] );
+$got = $ask( 996, '3' );
+$check( 'failed' === $got[0] && 'cancelled' === $got[2], 'B4 every trade number on the order is the one newebpay reports: YS CART accepts the answer', $got );
+
 echo "SUMMARY pass={$pass} fail={$fail}\n";
 exit( $fail > 0 ? 1 : 0 );

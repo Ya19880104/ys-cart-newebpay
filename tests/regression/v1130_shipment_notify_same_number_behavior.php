@@ -7,6 +7,7 @@
  *   N2 「-」不蓋掉已經有的物流單號；重新取過號的新號碼照樣寫進去。
  *   N3 物流單號是先前取消那張的、或藍新交易編號不是這一張的：不套用。
  *   N4 沒有取消的有兩張：撞號，不套用。全部取消：照「物流單已取消」留紀錄，不推進。
+ *   N6 物流單號寫進物流單時，訂單上的一起改（顧客看的是訂單上的）；店家自己填過的號碼不動；訂單寫不進去時回 500，重送補上。
  *   N5 付款通知的路由收到物流通知：照物流通知處理；簽章不對回 400；付款通知不會走到物流這邊。
  *
  * 用法：php -n … tests/regression/v1130_shipment_notify_same_number_behavior.php [--root=<外掛根>] [--core=<YS CART 根>] [--mode=stub|core]
@@ -43,17 +44,17 @@ namespace {
 		'tracking_number' => '', 'status' => 'created', 'status_code' => '', 'is_cancelled' => 0, 'status_detail' => null, 'status_updated_at' => null, 'updated_at' => '2026-12-23 09:00:00',
 	];
 	$gone  = [ 'is_cancelled' => 1, 'status' => 'cancelled' ];
-	/** $current 是能寫的那一張（id 3），$others 是同一個編號的其他張；$notice 改通知的欄位，null 就是沒有那一欄。 */
-	$boot  = static function ( array $current, array $others, array $notice = [] ) use ( $label ): WP_REST_Request {
+	/** $current 是能寫的那一張（id 3），$others 是同一個編號的其他張；$notice 改通知的欄位，null 就是沒有那一欄；$on_order 是訂單上的物流單號。 */
+	$boot  = static function ( array $current, array $others, array $notice = [], ?string $on_order = '' ) use ( $label ): WP_REST_Request {
 		$GLOBALS['wpdb'] = new ShipWpdb();
-		foreach ( [ 'valid' => true, 'order_missing' => false, 'label_writes' => 0, 'order_writes' => 0, 'verify_calls' => 0, 'hooks' => [], 'logs' => [], 'blocked_events' => [], 'callback_authority' => 'current', 'active_label_id' => 0 ] as $name => $value ) {
+		foreach ( [ 'valid' => true, 'order_missing' => false, 'label_writes' => 0, 'order_writes' => 0, 'number_writes' => 0, 'number_write_failures' => 0, 'verify_calls' => 0, 'hooks' => [], 'logs' => [], 'blocked_events' => [], 'callback_authority' => 'current', 'active_label_id' => 0 ] as $name => $value ) {
 			ShipFixture::$$name = $value;
 		}
 		ShipFixture::new_request();
 		ShipFixture::$label        = $label( 3, $current );
 		ShipFixture::$other_labels = $others;
 		ShipFixture::$order        = [
-			'id' => 7, 'shipping_status' => 'preparing', 'shipping_status_detail' => '{}', 'shipping_provider' => 'newebpay', 'shipping_method_id' => 'ys_ec_newebpay_ship_711_c2c', 'cvs_store_id' => 'S1', 'tracking_number' => '',
+			'id' => 7, 'shipping_status' => 'preparing', 'shipping_status_detail' => '{}', 'shipping_provider' => 'newebpay', 'shipping_method_id' => 'ys_ec_newebpay_ship_711_c2c', 'cvs_store_id' => 'S1', 'tracking_number' => $on_order,
 		];
 		ShipFixture::$decoded = array_filter( $notice + [
 			'MerchantOrderNo' => 'EC1S1', 'RetId' => '4', 'RetString' => '廠商出貨', 'EventTime' => '2026-12-23 10:00:00', 'LgsNo' => '-', 'TradeType' => '3', 'LgsType' => 'C2C', 'ShipType' => '1',
@@ -89,6 +90,27 @@ namespace {
 	ShipFixture::$callback_authority = 'stale'; // YS CART 對已取消的物流單回的就是 stale。
 	$r = ShippingRoute::handle_notify( $request );
 	$check( 200 === $r->get_status() && $untouched() && [ 'stale_label' ] === ShipFixture::blocked_kinds(), 'N4 全部取消：不推進，照物流單已取消留紀錄', $diag( $r ) );
+
+	// ---- N6
+	$numbers = static fn (): array => [ ShipFixture::$label['tracking_number'], ShipFixture::$order['tracking_number'], ShipFixture::$number_writes ];
+	foreach ( [
+		'建立時給的是列印編號，之後換成物流單號：訂單一起改' => [ 'D26626391167', 'D26626391167', [ 'D2662639', 'D2662639', 1 ] ],
+		'訂單上還沒有號碼：補上'                             => [ '', '', [ 'D2662639', 'D2662639', 1 ] ],
+		'訂單上是空值（NULL）：補上'                         => [ '', null, [ 'D2662639', 'D2662639', 1 ] ],
+		'訂單上已經是同一個：不多寫一次'                     => [ 'D2662639', 'D2662639', [ 'D2662639', 'D2662639', 0 ] ],
+		'訂單上是店家自己填的別的號碼：不動'                 => [ 'D26626391167', 'MANUAL01', [ 'D2662639', 'MANUAL01', 0 ] ],
+	] as $case => [ $on_label, $on_order, $expected ] ) {
+		$r = ShippingRoute::handle_notify( $boot( [ 'tracking_number' => $on_label ], [], [ 'LgsNo' => 'D2662639' ], $on_order ) );
+		$check( 200 === $r->get_status() && $applied() && $expected === $numbers(), 'N6 ' . $case, $diag( $r ) );
+	}
+	$r = ShippingRoute::handle_notify( $boot( [ 'tracking_number' => 'D26626391167' ], [], [], 'D26626391167' ) );
+	$check( 200 === $r->get_status() && $applied() && [ 'D26626391167', 'D26626391167', 0 ] === $numbers(), 'N6 通知帶「-」：物流單和訂單的號碼都不動', $diag( $r ) );
+	$request = $boot( [ 'tracking_number' => 'D26626391167' ], [], [ 'LgsNo' => 'D2662639' ], 'D26626391167' );
+	ShipFixture::$number_write_failures = 1;
+	$r = ShippingRoute::handle_notify( $request );
+	$check( 500 === $r->get_status() && 0 === ShipFixture::$label_writes && [ 'D26626391167', 'D26626391167', 0 ] === $numbers(), 'N6 訂單寫不進去：回 500 讓藍新重送，這份通知不記成處理完', $diag( $r ) );
+	$r = ShippingRoute::handle_notify( $request );
+	$check( 200 === $r->get_status() && [ 'D2662639', 'D2662639', 1 ] === $numbers() && 1 === count( ShipFixture::$hooks ), 'N6 重送：物流單和訂單都補上，不重複推進', $diag( $r ) );
 
 	// ---- N5
 	$r = PaymentRoute::handle_notify( $boot( [], [ $label( 2, $gone ) ] ) );

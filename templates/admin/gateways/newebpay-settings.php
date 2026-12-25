@@ -15,6 +15,8 @@
  * @var string $shipping_notify_url
  * @var array<string,mixed> $list_note
  * @var list<string> $store_map_notes
+ * @var list<array<string,string>> $time_fields
+ * @var string $time_note
  */
 
 defined( 'ABSPATH' ) || exit;
@@ -43,13 +45,16 @@ $logistics_descriptions = [
 ?>
 
 <div class="ysca-page-root">
-	<?php if ( $saved ) : ?>
+	<?php if ( $saved && '' === $time_note ) : ?>
 		<div class="ys-ec-notice ys-ec-notice-success">
 			<span class="dashicons dashicons-yes-alt"></span> <?php esc_html_e( '設定已儲存。', 'ys-cart-newebpay' ); ?>
 		</div>
 	<?php endif; ?>
 
 	<?php
+	if ( '' !== $time_note ) {
+		echo '<div class="ys-ec-notice ys-ec-notice-error" role="alert"><span class="dashicons dashicons-warning"></span> ' . esc_html( $time_note ) . "</div>\n\n\t";
+	}
 	if ( [] !== $list_note ) {
 		echo '<div class="ys-ec-notice ys-ec-notice-warning" role="alert"><span class="dashicons dashicons-warning"></span> ' . esc_html( $list_note['text'] )
 			. ' <a href="' . esc_url( $list_note['link']['href'] ) . '">' . esc_html( $list_note['link']['text'] ) . "</a></div>\n\n\t";
@@ -152,6 +157,17 @@ $logistics_descriptions = [
 								<strong><?php echo esc_html( $label ); ?></strong>
 							</label>
 							<p class="description"><?php echo esc_html( $description ); ?></p>
+						</div>
+					<?php endforeach; ?>
+
+					<?php foreach ( $time_fields as $limit ) : ?>
+						<div class="ys-ec-form-group ysca-field">
+							<label for="<?php echo esc_attr( $limit['name'] ); ?>"><strong><?php echo esc_html( $limit['label'] ); ?></strong></label>
+							<input class="ysca-input ysca-field--md" type="number" id="<?php echo esc_attr( $limit['name'] ); ?>" name="<?php echo esc_attr( $limit['name'] ); ?>" value="<?php echo esc_attr( $limit['value'] ); ?>" min="<?php echo esc_attr( $limit['min'] ); ?>" max="<?php echo esc_attr( $limit['max'] ); ?>">
+							<p class="description"><?php echo esc_html( $limit['hint'] ); ?></p>
+							<?php if ( '' !== $limit['error'] ) : ?>
+								<p class="ys-ec-notice ys-ec-notice-error" role="alert"><?php echo esc_html( $limit['error'] ); ?></p>
+							<?php endif; ?>
 						</div>
 					<?php endforeach; ?>
 				</div>

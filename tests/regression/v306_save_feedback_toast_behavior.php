@@ -10,6 +10,8 @@
  *   - 沒有存檔結果：什麼都不出。
  * 1.1.4：打開的付款方式沒有加進「金流設置」的結帳顯示清單時（ys_newebpay_list_failed=1），「設定已儲存。」之外，卡片最上面多一行
  * 灰字（role="alert"）加「前往金流設置」連結；存檔失敗、別的分頁、沒有存檔結果時不出。沒有原位一行字的核心用帶框的 warning。
+ * 1.1.5：繳費期限、刷卡秒數有哪一格超出範圍（ys_newebpay_time_errors=那幾格）：浮出通知改成 danger，寫其他已儲存、紅字那幾格沒有；
+ * 那一格下面一行紅字寫可以填多少，沒有「設定已儲存。」。舊版後台與沒有浮出通知的核心是帶框的紅色提示。
  * 核心沒有這兩個方法時（3.0.0～3.0.2）照舊：成功是帶框的 success、失敗是帶框的 danger，沒有浮出通知節點與紅字。
  * 舊版後台（V3 核心但重做頁判斷為假，舊樣板）的存檔失敗也照舊是帶框的 danger：舊樣板沒有印紅字的位置。
  * 供應商管理頁上「藍新設定已儲存，藍新已停用。」同樣規則：核心有浮出通知就只交給它（網址鍵 ys_ec_newebpay_disabled，
@@ -30,6 +32,9 @@ const METHOD_FAILURE = '未能儲存藍新付款或物流方式。請重新載�
 const DISABLED_TEXT = '藍新設定已儲存，藍新已停用。';
 const LIST_TEXT     = '這次打開的付款方式沒有加進金流設置的結帳顯示清單：讀取或寫入這份清單時出錯。請到金流設置確認要在結帳頁顯示的付款方式都已打開。';
 const LIST_LINK     = '前往金流設置';
+const TIME_TEXT     = '其他設定已儲存。寫著紅字的那幾格沒有儲存，請改好再按一次「儲存設定」。';
+const DAYS_ERROR    = '這一格沒有儲存。請填 1 到 180 的整數。';
+const SECONDS_ERROR = '這一格沒有儲存。請填 60 到 900 的整數，或留空。';
 
 $root = dirname( __DIR__, 2 );
 
@@ -347,6 +352,29 @@ foreach ( $cores as $core_label => [ $core, $central ] ) {
 		}
 		$check( "{$core_label} checkout list note, {$label}: one line with a link to the payment setup page, next to the saved result", $ok,
 			sprintf( 'notes=%d links=%d class=%s', $hits->length, $link->length, $node instanceof DOMElement ? $node->getAttribute( 'class' ) : '' ) );
+	}
+
+	// 繳費期限、刷卡秒數有幾格沒有存。
+	foreach ( [ 'kh', 'v3-legacy' ] as $mode ) {
+		$time = static fn ( string $errors, string $tab = 'payment', string $saved = '1' ): string => $render( $core, [ 'id' => 'v306-time-' . $mode, 'settings' => [ 'ys_ec_newebpay_atm_expire_days' => '7' ] + $base['payment-configured'], 'get' => [ 'tab' => $tab, 'saved' => $saved, 'ys_newebpay_time_errors' => $errors ] ], $mode );
+		$html = $time( 'atm_expire_days,credit_seconds' );
+		$x    = $xpath( $html );
+		$own  = static fn ( string $words ): DOMNodeList => $x->query( '//*[contains(normalize-space(.),"' . $words . '") and not(*[contains(normalize-space(.),"' . $words . '")])]' );
+		$near = static fn ( string $words, string $before, string $after ): bool => 1 === $own( $words )->length
+			&& 0 !== $x->query( 'preceding::input[@name="' . $before . '"]', $own( $words )->item( 0 ) )->length && ( '' === $after || 0 !== $x->query( 'following::input[@name="' . $after . '"]', $own( $words )->item( 0 ) )->length );
+		$note = $own( '其他設定已儲存。' );
+		$node = $note->item( 0 );
+		$ok   = 1 === $note->length && TIME_TEXT === $text( $node ) && ! str_contains( $html, '>' . SAVED_TEXT ) && 1 === substr_count( $html, SAVED_TEXT )
+			&& $near( DAYS_ERROR, 'ys_ec_newebpay_atm_expire_days', 'ys_ec_newebpay_cvs_expire_days' ) && $near( SECONDS_ERROR, 'ys_ec_newebpay_credit_trade_seconds', 'ys_ec_newebpay_atm_expire_days' );
+		$ok   = $ok && ( $central && 'kh' === $mode
+			? 'danger' === $node->getAttribute( 'data-ysca-operation-feedback' ) && 'saved ys_ec_newebpay_saved ys_newebpay_time_errors' === $node->getAttribute( 'data-ysca-operation-query' ) && 1 === $x->query( '//*[@data-ysca-operation-feedback]' )->length
+			: 0 === $x->query( '//*[@data-ysca-operation-feedback]' )->length );
+		$check( "{$core_label} {$mode} time limits: the note and one red line under each field that was not stored", $ok, substr( (string) preg_replace( '/\s+/', ' ', $html ), 0, 1500 ) );
+		$input = $x->query( '//input[@name="ys_ec_newebpay_atm_expire_days"]' )->item( 0 );
+		$check( "{$core_label} {$mode} time limits: the field shows the stored value, not the rejected one", $input instanceof DOMElement && '7' === $input->getAttribute( 'value' ) );
+		foreach ( [ 'unknown fields only' => $time( 'zzz,<b>' ), 'another tab' => $time( 'atm_expire_days', 'api' ), 'the save failed' => $time( 'atm_expire_days', 'payment', '0' ) ] as $why => $html ) {
+			$check( "{$core_label} {$mode} time limits: nothing extra when {$why}", ! str_contains( $html, '這一格沒有儲存' ) && ! str_contains( $html, '其他設定已儲存' ) );
+		}
 	}
 
 	// 供應商管理頁的「已停用」通知。
