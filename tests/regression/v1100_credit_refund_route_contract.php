@@ -17,7 +17,7 @@
  *   B  閘道分流：依查詢回來的 CloseStatus 決定送退款、送取消授權或不送。
  *      CloseStatus 定義照藍新官方 Woo 外掛：0 未請款、1 等待提送請款、2 請款處理中、3 請款完成。
  *   C  冪等帳本：取消授權沿用「已成功直接回覆、結果未明凍結、落盤失敗不送」。
- *      B4-4（1.1.3）：查完才開始請款，藍新回 TRA10048（該交易正在請款狀態，手冊 NDNF-1.1.9 p.81）時，寫請店家稍後再退。
+ *      B4-4（1.1.3）：查完才開始請款，藍新回 TRA10048（該交易正在請款狀態，手冊 NDNF-1.1.9 p.81）時，寫請店家明天再退（1.1.6 的句子）。
  *      B6b、B6c（1.1.3）：Apple Pay 是信用卡一次付清（手冊 p.57 註 1、p.65），走信用卡退款；LINE Pay 走電子錢包退款，
  *      藍新回「退款交易申請中」（1109）或「網路連線失敗」（9000）時結果不明，凍結、不重送。
  *      C3c、C3d（1.1.2）：取消授權回 TRA20001 是已受理、由金融機構批次處理（手冊 NDNF-1.1.9 4.4.2，p.63），不是拒絕。
@@ -25,6 +25,8 @@
  *      訂單替身照核心 YSOrder 的請求內快取（S1 自我檢查），掛勾改資料列等於另一個行程寫入。
  *   D  護欄：CloseStatus 3 送出的退款請求、帳本與回覆，和修改前完全相同。
  *   Z  護欄：查詢失敗、回應對不上或看不懂、設定不完整時，零退款、零取消授權。
+ *   R  （1.1.6）沒有退款時，畫面、交給 YS CART 的 provider_response、訂單紀錄寫同一個原因和店家做得到的下一步；
+ *      交給 YS CART 的句子不帶藍新的原文；YS CART 自己會寫訂單紀錄的版本，外掛不寫。
  *
  * 用法：php -n -d sys_temp_dir=G:/tmp tests/regression/v1100_credit_refund_route_contract.php [--plugin-root=<外掛根目錄>]
  *   沒給 --plugin-root 就測本檔所在的外掛；指到修改前的匯出樹可以看修前紅（D 組在修改前也要綠）。
@@ -102,6 +104,13 @@ namespace {
 		 * 掛勾直接改 G3::$rows，等於另一個行程寫資料庫，清不到這裡的快取。
 		 */
 		public static array $order_cache = [];
+		/** @var array<string,array{0:int,1:string,2:array<string,mixed>}> 訂單紀錄，照 YS CART 以去重鍵只留一筆。 */
+		public static array $events = [];
+		public static bool $events_throw = false;
+	}
+
+	function get_current_user_id(): int {
+		return 7;
 	}
 
 	class WP_Error {
@@ -245,6 +254,22 @@ namespace YangSheep\Ecommerce\Models {
 	}
 }
 
+namespace YangSheep\Ecommerce\Admin {
+	class YSOrderAdmin {
+		public static function log_order_event_once( int $order_id, string $action, string $idempotency_key, array $data = [] ): bool {
+			if ( \G3::$events_throw ) {
+				throw new \RuntimeException( 'G3 test double: order log is down' );
+			}
+			if ( $order_id <= 0 || '' === $action || strlen( $action ) > 50 || '' === $idempotency_key || strlen( $idempotency_key ) > 191 ) {
+				return false;
+			}
+			\G3::$events[ $order_id . '|' . $action . '|' . $idempotency_key ] ??= [ $order_id, $action, $data ];
+
+			return true;
+		}
+	}
+}
+
 namespace YangSheep\Ecommerce\Utils {
 	class YSLogger {
 		public static function error( mixed ...$args ): void {
@@ -342,6 +367,8 @@ namespace {
 		G3::$uuid        = 0;
 		G3::$hooks       = [];
 		G3::$order_cache = [];
+		G3::$events      = [];
+		G3::$events_throw = false;
 
 		$detail = array_merge(
 			[
@@ -419,9 +446,34 @@ namespace {
 			'applepay' => new YSNewebpayApplePayGateway(),
 		};
 	};
-	$refund = static function ( string $method_key, float $amount, string $request_id ) use ( $gateway ): array {
-		return $gateway( $method_key )->process_refund( G3_ORDER_ID, $amount, '測試退款', [ 'refund_request_id' => $request_id ] );
+	/** 每一次沒有退款都檢查：三個地方同一個原因、寫得出下一步。違反的記在 $loose，R0 一起報。 */
+	$loose    = [];
+	$refusals = 0;
+	$refund   = static function ( string $method_key, float $amount, string $request_id ) use ( $gateway, &$loose, &$refusals ): array {
+		$result = $gateway( $method_key )->process_refund( G3_ORDER_ID, $amount, '測試退款', [ 'refund_request_id' => $request_id ] );
+		if ( 'rejected_terminal' !== ( $result['outcome'] ?? '' ) || '找不到訂單。' === ( $result['message'] ?? '' ) ) {
+			return $result;
+		}
+		++$refusals;
+		$sentence = (string) ( $result['provider_response']['merchant_message'] ?? '' );
+		$logged   = array_values( G3::$events )[ count( G3::$events ) - 1 ][2] ?? [];
+		if ( ! str_ends_with( $sentence, '。' )
+			|| 1 === preg_match( '/稍後|再試|重試|不確定|無法確認|可能|持久化|冪等|CloseStatus|測試用|。。/u', $sentence )
+			|| 1 !== preg_match( '/「執行退款」|「只記錄，不送金流」|匯款/u', $sentence )
+			|| ! str_starts_with( (string) ( $logged['message'] ?? '' ), '退款失敗。' . $sentence )
+			|| [ 'admin', 7 ] !== [ $logged['actor'] ?? '', $logged['actor_id'] ?? 0 ] ) {
+			$loose[ $request_id ] = [ $result, $logged ];
+		}
+
+		return $result;
 	};
+	/** 沒有退款時的整個回傳；$sentence 是交給 YS CART 的，$shown 是畫面的（沒給就同一句）。 */
+	$refused = static fn ( string $sentence, string $code = '', string $shown = '' ): array => [
+		'success'           => false,
+		'outcome'           => 'rejected_terminal',
+		'message'           => '' === $shown ? $sentence : $shown,
+		'provider_response' => ( '' === $code ? [] : [ 'code' => $code ] ) + [ 'merchant_message' => $sentence ],
+	];
 	$kinds = static function (): array {
 		return array_map( static fn ( array $request ): string => (string) $request['kind'], G3::$requests );
 	};
@@ -586,7 +638,7 @@ namespace {
 	$check( 'B2c', '沒有送出就不寫帳本', 0 === G3::$updates && [] === $history() );
 
 	// B3：CloseStatus 1（等待提送請款）、2（請款處理中）→ 不送、可重試，回固定的白話句。
-	$capture_pending_message = '藍新還在處理請款，請款完成後才能退款，請稍後再試。';
+	$capture_pending_message = '藍新正在處理今天的請款，現在還不能退款，款項沒有動。請明天再按一次「執行退款」。';
 	foreach ( [ '1', '2' ] as $status ) {
 		$reset();
 		G3::$script = [ 'query' => [ $query_ok( [ 'CloseStatus' => $status ] ) ], 'cancel' => [ $mutation_ok ], 'close' => [ $mutation_ok ] ];
@@ -595,7 +647,7 @@ namespace {
 		$check(
 			'B3b-' . $status,
 			'CloseStatus ' . $status . '：回可重試（rejected_terminal）與白話句，不寫帳本',
-			[ 'success' => false, 'outcome' => 'rejected_terminal', 'message' => $capture_pending_message ] === $result
+			$refused( $capture_pending_message ) === $result
 				&& 0 === G3::$updates
 				&& [] === $history()
 		);
@@ -619,8 +671,8 @@ namespace {
 		$result     = $refund( 'credit', 1000.0, 'req-b4-4-' . $kind );
 		$check(
 			'B4-4-' . $kind,
-			'藍新回 TRA10048：沒有退款，告訴店家請款完成後再退',
-			[ 'query', $kind ] === $kinds() && [ 'success' => false, 'outcome' => 'rejected_terminal', 'message' => $capture_pending_message ] === $result
+			'藍新回 TRA10048：沒有退款，告訴店家明天再退',
+			[ 'query', $kind ] === $kinds() && $refused( $capture_pending_message, 'TRA10048' ) === $result
 		);
 	}
 
@@ -646,7 +698,7 @@ namespace {
 	$check(
 		'B5d',
 		'分期 CloseStatus 2：零退款、零取消授權，回白話句',
-		[ 'query' ] === $kinds() && [ 'success' => false, 'outcome' => 'rejected_terminal', 'message' => $capture_pending_message ] === $result
+		[ 'query' ] === $kinds() && $refused( $capture_pending_message ) === $result
 	);
 
 	// B6：LINE Pay 不查詢，送電子錢包退款；成功代碼是 1000（手冊 p.73）。
@@ -675,7 +727,7 @@ namespace {
 	$reset( [], [ 'gateway_id' => 'ys_ec_newebpay_linepay' ] );
 	G3::$script = [ 'ewallet' => [ [ 'code' => 200, 'json' => [ 'Status' => '1105', 'Message' => '可退金額不足' ] ] ] ];
 	$result     = $refund( 'linepay', 1000.0, 'req-b6d' );
-	$check( 'B6d', 'LINE Pay 退款被明確拒絕：金流沒有動，可以再試', 'rejected_terminal' === ( $result['outcome'] ?? '' ) && '可退金額不足' === $msg( $result ) && 'failed' === ( $history()[0]['status'] ?? '' ) );
+	$check( 'B6d', 'LINE Pay 退款被明確拒絕：金流沒有動，可以再試', $refused( '藍新現在可以退的金額不夠，這次沒有退款。請到藍新後台看這筆交易還能退多少、帳戶餘額夠不夠，補足餘額或改小退款金額，再按一次「執行退款」。', '1105' ) === $result && 'failed' === ( $history()[0]['status'] ?? '' ) );
 
 	// B7：查詢帶的金額：先用 paid_amount，沒有才照建單算法用訂單總額。
 	$reset( [], [ 'total' => '1200.00' ] );
@@ -765,8 +817,8 @@ namespace {
 		'C3',
 		'藍新拒絕取消授權：回 rejected_terminal、帶藍新訊息，帳本記 failed',
 		'rejected_terminal' === ( $result['outcome'] ?? '' )
-			&& str_contains( $msg( $result ), '測試用拒絕' )
-			&& str_contains( $msg( $result ), '取消授權' )
+			&& str_contains( $msg( $result ), '藍新拒絕取消授權（測試用拒絕，代碼 TRA10027）' )
+			&& str_contains( (string) ( $result['provider_response']['merchant_message'] ?? '' ), '藍新拒絕取消授權（代碼 TRA10027）' )
 			&& 'failed' === ( $history()[0]['status'] ?? '' )
 	);
 
@@ -1055,8 +1107,12 @@ namespace {
 		$result     = $refund( 'credit', 400.0, 'req-' . strtolower( $tag ) . 'g' );
 		$check(
 			$tag . 'g',
-			'藍新拒絕退款：回覆和修改前相同（帶藍新訊息、可重試），帳本記 failed',
-			[ 'success' => false, 'outcome' => 'rejected_terminal', 'message' => '測試用拒絕' ] === $result
+			'藍新拒絕退款、代碼不認得：畫面帶藍新訊息和代碼，交給 YS CART 的只有代碼；可重試，帳本記 failed',
+			$refused(
+				'藍新拒絕退款（代碼 TRA10027），這次沒有退款。請到藍新後台查這筆交易：還沒有退，就回到這裡再按一次「執行退款」；已經退了，就選「只記錄，不送金流」記錄下來。',
+				'TRA10027',
+				'藍新拒絕退款（測試用拒絕，代碼 TRA10027），這次沒有退款。請到藍新後台查這筆交易：還沒有退，就回到這裡再按一次「執行退款」；已經退了，就選「只記錄，不送金流」記錄下來。'
+			) === $result
 				&& 'failed' === ( $history()[0]['status'] ?? '' )
 		);
 
@@ -1066,8 +1122,8 @@ namespace {
 		$result          = $refund( 'credit', 400.0, 'req-' . strtolower( $tag ) . 'h' );
 		$check(
 			$tag . 'h',
-			'送出前帳本寫不進去：回覆和修改前相同（未送出藍新退款請求），沒有送退款',
-			[ 'success' => false, 'outcome' => 'rejected_terminal', 'message' => '退款請求無法持久化（冪等防線寫入失敗），已中止；未送出藍新退款請求，請重試。' ] === $result
+			'送出前帳本寫不進去：回「未送出藍新退款請求」，沒有送退款',
+			$refused( '這次的退款紀錄沒有存進網站，所以未送出藍新退款請求，款項沒有動。請再按一次「執行退款」；還是一樣，請把系統日誌交給網站管理人員。' ) === $result
 				&& [] === $sent( 'close' )
 		);
 	}
@@ -1133,6 +1189,105 @@ namespace {
 			&& ! str_contains( $msg( $result ), '稍後再試' )
 			&& 0 === G3::$updates
 	);
+
+	// ── R（1.1.6）：藍新拒絕時的句子、回傳與訂單紀錄。代碼照手冊 NDNF-1.1.9 第 79～82 頁 ──
+	$refuse = static function ( string $kind, string $code, string $request_id, bool $keep = false ) use ( $reset, $refund, $query_ok ): array {
+		if ( ! $keep ) {
+			$reset( [], 'ewallet' === $kind ? [ 'gateway_id' => 'ys_ec_newebpay_linepay' ] : [] );
+		}
+		$answer     = [ 'code' => 200, 'json' => [ 'Status' => $code, 'Message' => '測試用原文！' ] ];
+		G3::$script = 'query' === $kind
+			? [ 'query' => [ $answer ] ]
+			: [ 'query' => [ $query_ok( [ 'CloseStatus' => 'close' === $kind ? '3' : '0' ] ) ], $kind => [ $answer ] ];
+
+		return $refund( 'ewallet' === $kind ? 'linepay' : 'credit', 1000.0, $request_id );
+	};
+	// [ 送的是什麼, 藍新的代碼, 句子裡的下一步 ]
+	$known = [
+		[ 'cancel', 'TRA10048', '請明天再按一次「執行退款」' ],
+		[ 'cancel', 'TRA10095', '請明天再按一次「執行退款」' ],
+		[ 'cancel', 'TRA20011', '請再按一次「執行退款」，系統會改送退款' ],
+		[ 'close', 'TRA10047', '查撥款日，過了那一天再按一次' ],
+		[ 'close', 'TRA10049', '到藍新後台看退款結果' ],
+		[ 'close', 'TRA20027', '到藍新後台看退款結果' ],
+		[ 'close', 'TRA10045', '到藍新後台看退款結果' ],
+		[ 'close', 'TRA10036', '改好退款金額' ],
+		[ 'close', 'TRA10039', '改好退款金額' ],
+		[ 'close', 'TRA20028', '補足餘額或改小退款金額' ],
+		[ 'close', 'TRA10029', '請用匯款等方式退給顧客' ],
+		[ 'close', 'TRA10675', '把退款金額改成整筆金額' ],
+		[ 'close', 'TRA10058', '把退款金額改成整筆金額' ],
+		[ 'close', 'TRA10702', '請過一小時再按一次' ],
+		[ 'close', 'TRA11002', '請過四小時再按一次' ],
+		[ 'close', 'TRA10046', '請聯絡藍新客服處理' ],
+		[ 'close', 'TRA10013', '請聯絡藍新客服開通' ],
+		[ 'query', 'TRA10021', '收這筆款時用的那一組' ],
+		[ 'query', 'TRA10071', '請過四小時再按一次' ],
+		[ 'query', 'TRA10054', '到藍新後台複製正確的' ],
+		[ 'ewallet', '1103', '收這筆款時用的那一組' ],
+		[ 'ewallet', '1107', '請款完成後再按一次' ],
+		[ 'ewallet', '1108', '把退款金額改成整筆金額' ],
+		[ 'ewallet', '1116', '補足餘額或改小退款金額' ],
+		[ 'ewallet', '4104', '到藍新後台複製正確的' ],
+	];
+	$wrong = [];
+	foreach ( $known as [ $kind, $code, $step ] ) {
+		$result = $refuse( $kind, $code, 'req-r1-' . $kind . '-' . $code );
+		$event  = array_values( G3::$events )[0] ?? [];
+		if ( $refused( $msg( $result ), $code ) !== $result || ! str_contains( $msg( $result ), $step ) || str_contains( $msg( $result ), '測試用' )
+			|| 1 !== count( G3::$events ) || 'newebpay_refund_refused' !== ( $event[1] ?? '' ) || [ 'error_code' => $code ] !== ( $event[2]['meta'] ?? null )
+			|| '退款失敗。' . $msg( $result ) . '藍新回覆的代碼是 ' . $code . '。' !== ( $event[2]['message'] ?? '' ) ) {
+			$wrong[ $kind . ' ' . $code ] = $msg( $result );
+		}
+	}
+	$check( 'R1', '手冊有寫的代碼：每一種都寫得出店家現在能做的下一步，不帶藍新原文；訂單紀錄記一筆，附代碼 ' . json_encode( $wrong, JSON_UNESCAPED_UNICODE ), [] === $wrong );
+
+	// 同一個代碼在取消授權和退款的意思不同，或只對其中一種成立。
+	$check(
+		'R2',
+		'TRA10047 在取消授權時不說「還沒有撥款」；TRA20011 只有取消授權時說「改送退款」',
+		str_contains( $msg( $refuse( 'cancel', 'TRA10047', 'req-r2-a' ) ), '藍新拒絕取消授權（測試用原文，代碼 TRA10047）' )
+			&& str_contains( $msg( $refuse( 'close', 'TRA20011', 'req-r2-b' ) ), '藍新拒絕退款（測試用原文，代碼 TRA20011）' )
+	);
+
+	$wrong = [];
+	foreach ( [ 'cancel' => '藍新拒絕取消授權（', 'close' => '藍新拒絕退款（', 'ewallet' => '藍新拒絕退款（', 'query' => '這次沒有送出退款：查不到藍新這筆交易的請款狀態（' ] as $kind => $head ) {
+		$result = $refuse( $kind, 'TRA99999', 'req-r3-' . $kind );
+		$given  = (string) ( $result['provider_response']['merchant_message'] ?? '' );
+		if ( ! str_starts_with( $msg( $result ), $head . '測試用原文，代碼 TRA99999）' ) || ! str_starts_with( $given, $head . '代碼 TRA99999）' )
+			|| '退款失敗。' . $given !== ( array_values( G3::$events )[0][2]['message'] ?? '' ) ) {
+			$wrong[ $kind ] = $result;
+		}
+	}
+	$check( 'R3', '手冊沒有的代碼：畫面帶藍新原文與代碼，交給 YS CART 和訂單紀錄只寫一次代碼 ' . json_encode( $wrong, JSON_UNESCAPED_UNICODE ), [] === $wrong );
+
+	$odd = $refuse( 'close', '<b>1</b>', 'req-r4' );
+	$check( 'R4', '代碼的格式不對：不交出去，句子裡也沒有', ! str_contains( (string) json_encode( $odd['provider_response'] ?? [] ) . ( array_values( G3::$events )[0][2]['message'] ?? '<b>' ), '<' )
+		&& ! array_key_exists( 'code', $odd['provider_response'] ?? [ 'code' => '' ] ) );
+
+	$first = $refuse( 'cancel', 'TRA10048', 'req-r5-a' );
+	$again = $refuse( 'cancel', 'TRA10048', 'req-r5-a', true );
+	$same  = count( G3::$events );
+	$refuse( 'cancel', 'TRA10048', 'req-r5-b', true );
+	$check( 'R5', '同一次退款重送、原因一樣：訂單紀錄只有一筆；另外再退一次才有第二筆', $first === $again && 1 === $same && 2 === count( G3::$events ) );
+
+	$reset();
+	G3::$events_throw = true;
+	G3::$script       = [ 'query' => [ $query_ok( [ 'CloseStatus' => '1' ] ) ] ];
+	$result           = ( new YSNewebpayCreditGateway() )->process_refund( G3_ORDER_ID, 1000.0, '測試退款', [ 'refund_request_id' => 'req-r6' ] );
+	$check( 'R6', '訂單紀錄寫不進去：退款的回覆不變', $refused( $capture_pending_message ) === $result );
+
+	$reset();
+	$zero = $refund( 'credit', 0.0, 'req-r7' );
+	$check( 'R7', '退款金額 0 元：不送，說明要改金額', str_contains( $msg( $zero ), '1 元以上' ) );
+	$check( 'R0', '每一次沒有退款（' . $refusals . ' 次）都有原因、下一步與訂單紀錄，沒有「稍後再試」這類的話 ' . json_encode( array_slice( $loose, 0, 3 ), JSON_UNESCAPED_UNICODE ), [] === $loose && $refusals > 60 );
+
+	// YS CART 自己會寫的版本：這裡才定義那個方法，前面都是沒有的版本。
+	eval( 'namespace YangSheep\\Ecommerce\\Handlers; final class YSRefundHandler { public static bool $writes = true; public static function logs_gateway_refusal(): bool { return self::$writes; } }' );
+	$reset();
+	G3::$script = [ 'query' => [ $query_ok() ], 'cancel' => [ $in_capture ] ];
+	$result     = ( new YSNewebpayCreditGateway() )->process_refund( G3_ORDER_ID, 1000.0, '測試退款', [ 'refund_request_id' => 'req-r8' ] );
+	$check( 'R8', 'YS CART 自己會寫訂單紀錄的版本：外掛不寫，原因照樣交出去', [] === G3::$events && $refused( $capture_pending_message, 'TRA10048' ) === $result );
 
 	echo PHP_EOL . 'v1100 credit refund route contract: ' . $pass . ' PASS / ' . $fail . ' FAIL' . PHP_EOL;
 	exit( $fail > 0 ? 1 : 0 );

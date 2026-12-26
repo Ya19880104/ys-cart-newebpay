@@ -367,7 +367,7 @@ foreach ( $cores as $core_label => [ $core, $central ] ) {
 		$ok   = 1 === $note->length && TIME_TEXT === $text( $node ) && ! str_contains( $html, '>' . SAVED_TEXT ) && 1 === substr_count( $html, SAVED_TEXT )
 			&& $near( DAYS_ERROR, 'ys_ec_newebpay_atm_expire_days', 'ys_ec_newebpay_cvs_expire_days' ) && $near( SECONDS_ERROR, 'ys_ec_newebpay_credit_trade_seconds', 'ys_ec_newebpay_atm_expire_days' );
 		$ok   = $ok && ( $central && 'kh' === $mode
-			? 'danger' === $node->getAttribute( 'data-ysca-operation-feedback' ) && 'saved ys_ec_newebpay_saved ys_newebpay_time_errors' === $node->getAttribute( 'data-ysca-operation-query' ) && 1 === $x->query( '//*[@data-ysca-operation-feedback]' )->length
+			? 'danger' === $node->getAttribute( 'data-ysca-operation-feedback' ) && 'saved ys_ec_newebpay_saved ys_newebpay_time_errors ys_newebpay_limit_errors' === $node->getAttribute( 'data-ysca-operation-query' ) && 1 === $x->query( '//*[@data-ysca-operation-feedback]' )->length
 			: 0 === $x->query( '//*[@data-ysca-operation-feedback]' )->length );
 		$check( "{$core_label} {$mode} time limits: the note and one red line under each field that was not stored", $ok, substr( (string) preg_replace( '/\s+/', ' ', $html ), 0, 1500 ) );
 		$input = $x->query( '//input[@name="ys_ec_newebpay_atm_expire_days"]' )->item( 0 );

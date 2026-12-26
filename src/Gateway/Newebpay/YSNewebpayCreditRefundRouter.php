@@ -4,6 +4,10 @@ namespace YangSheep\YSCartNewebpay\Gateway\Newebpay;
 
 defined( 'ABSPATH' ) || exit;
 
+if ( ! class_exists( YSNewebpayRefundRefusal::class, false ) ) {
+	require_once __DIR__ . '/YSNewebpayRefundRefusal.php';
+}
+
 /**
  * 信用卡退款前，依藍新交易查詢（QueryTradeInfo）回來的請款狀態決定要送什麼。
  *
@@ -14,7 +18,7 @@ defined( 'ABSPATH' ) || exit;
  *
  * - CloseStatus 0：退款金額等於查詢回來的交易金額 → 取消授權（CreditCard/Cancel）；
  *   少於交易金額 → 不送，請店家先請款再部分退款，或改成整筆退款。
- * - CloseStatus 1、2 → 不送，請店家等請款完成再試。
+ * - CloseStatus 1、2 → 不送，請店家明天再退。
  * - CloseStatus 3 → 退款（CreditCard/Close CloseType=2），照原本的退款送法。
  * - 查詢沒成功、回應缺資料、商店訂單編號對不上、狀態看不懂 → 不送（可重試）。不猜。
  */
@@ -23,29 +27,31 @@ final class YSNewebpayCreditRefundRouter {
 	public const ROUTE_CANCEL_AUTH = 'cancel_auth';
 	public const ROUTE_NONE        = 'none';
 
-	/** CloseStatus 1、2（請款還沒完成）時給店家的話。 */
-	public const CAPTURE_PENDING_MESSAGE = '藍新還在處理請款，請款完成後才能退款，請稍後再試。';
+	/** 藍新沒有給得出可用的回覆時的下一步。 */
+	private const AGAIN = '請再按一次「執行退款」；還是一樣，' . YSNewebpayRefundRefusal::AT_NEWEBPAY;
 
 	/**
 	 * @param array<string,mixed> $query YSNewebpayClient::query_trade() 的回傳。
-	 * @return array{route:string,reason:string,close_status:string,message:string}
+	 * @return array{route:string,reason:string,close_status:string,message:string,code:string,shown:string} message 是交給 YS CART 的句子；
+	 *         shown 是畫面要多帶藍新的說明時才有的句子。
 	 */
 	public static function decide( array $query, string $merchant_order_no, int $refund_amount ): array {
 		if ( empty( $query['success'] ) ) {
-			return self::none(
-				! empty( $query['indeterminate'] ) ? 'QUERY_UNCONFIRMED' : 'QUERY_REJECTED',
-				'',
-				'這次沒有送出退款：查不到藍新這筆交易的請款狀態' . self::query_failure_detail( $query ) . '。請稍後再試；一直失敗請到藍新後台查這筆交易。'
-			);
+			if ( ! empty( $query['indeterminate'] ) ) {
+				return self::none( 'QUERY_UNCONFIRMED', '', '這次沒有送出退款：查不到藍新這筆交易的請款狀態（連線失敗或藍新沒有正常回覆）。' . self::AGAIN );
+			}
+			$refusal = YSNewebpayRefundRefusal::from_answer( YSNewebpayRefundRefusal::STEP_QUERY, $query );
+
+			return [ 'code' => $refusal['code'], 'shown' => $refusal['shown'] ] + self::none( 'QUERY_REJECTED', '', $refusal['sentence'] );
 		}
 
 		$row = self::result_row( $query );
 		if ( null === $row ) {
-			return self::none( 'RESULT_MISSING', '', '這次沒有送出退款：藍新的查詢回應缺少交易資料。請稍後再試；一直失敗請到藍新後台查這筆交易。' );
+			return self::none( 'RESULT_MISSING', '', '這次沒有送出退款：藍新的查詢回應缺少交易資料。' . self::AGAIN );
 		}
 
 		if ( self::scalar( $row, 'MerchantOrderNo' ) !== $merchant_order_no ) {
-			return self::none( 'ORDER_MISMATCH', '', '這次沒有送出退款：藍新回覆的交易和這張訂單對不上（商店訂單編號不同）。請到藍新後台確認這筆交易後再試。' );
+			return self::none( 'ORDER_MISMATCH', '', '這次沒有送出退款：藍新回覆的交易和這張訂單對不上（商店訂單編號不同）。' . YSNewebpayRefundRefusal::AT_NEWEBPAY );
 		}
 
 		$close_status = self::scalar( $row, 'CloseStatus' );
@@ -54,7 +60,7 @@ final class YSNewebpayCreditRefundRouter {
 				return self::not_captured( $row, $refund_amount );
 			case '1':
 			case '2':
-				return self::none( 'CAPTURE_PENDING', $close_status, self::CAPTURE_PENDING_MESSAGE );
+				return self::none( 'CAPTURE_PENDING', $close_status, YSNewebpayRefundRefusal::CAPTURE_PENDING );
 			case '3':
 				return [
 					'route'        => self::ROUTE_REFUND,
@@ -67,7 +73,7 @@ final class YSNewebpayCreditRefundRouter {
 		return self::none(
 			'' === $close_status ? 'CLOSE_STATUS_MISSING' : 'CLOSE_STATUS_UNKNOWN',
 			$close_status,
-			'這次沒有送出退款：藍新回覆的請款狀態看不懂（CloseStatus＝' . self::display_token( $close_status ) . '）。請到藍新後台確認這筆交易後再試。'
+			'這次沒有送出退款：藍新回覆的請款狀態看不懂（' . self::display_token( $close_status ) . '）。' . YSNewebpayRefundRefusal::AT_NEWEBPAY
 		);
 	}
 
@@ -75,12 +81,12 @@ final class YSNewebpayCreditRefundRouter {
 	 * CloseStatus 0（未請款）：只有整筆能取消授權；交易金額看不到就不送。
 	 *
 	 * @param array<string,mixed> $row
-	 * @return array{route:string,reason:string,close_status:string,message:string}
+	 * @return array{route:string,reason:string,close_status:string,message:string,code?:string,shown?:string}
 	 */
 	private static function not_captured( array $row, int $refund_amount ): array {
 		$amt = self::scalar( $row, 'Amt' );
 		if ( 1 !== preg_match( '/^[0-9]{1,10}$/D', $amt ) || (int) $amt < 1 ) {
-			return self::none( 'AUTH_AMOUNT_MISSING', '0', '這次沒有送出退款：藍新顯示這筆交易還沒請款，但查詢回應沒有可用的交易金額，無法確認是不是整筆。請到藍新後台確認這筆交易後再試。' );
+			return self::none( 'AUTH_AMOUNT_MISSING', '0', '這次沒有送出退款：這筆交易還沒請款，但藍新的回應沒有可用的交易金額。請到藍新後台取消授權，再回到這裡選「只記錄，不送金流」記錄下來。' );
 		}
 
 		$authorized = (int) $amt;
@@ -94,14 +100,14 @@ final class YSNewebpayCreditRefundRouter {
 		}
 
 		if ( $refund_amount < $authorized ) {
-			return self::none( 'PARTIAL_BEFORE_CAPTURE', '0', '這次沒有送出退款：藍新這筆交易還沒請款，還沒請款只能整筆取消授權，不能部分退款。要部分退款，請先請款，等請款完成後再退；或改成整筆退款（系統會改送取消授權）。' );
+			return self::none( 'PARTIAL_BEFORE_CAPTURE', '0', '這次沒有送出退款：這筆交易還沒請款，今天只能整筆退，不能退一部分。要退一部分，請明天再按一次「執行退款」（自己手動請款的商店，今天要先請款）；要今天退，請把退款金額改成整筆金額。' );
 		}
 
-		return self::none( 'AMOUNT_OVER_AUTH', '0', '這次沒有送出退款：退款金額大於藍新這筆交易的金額。請確認退款金額後再試。' );
+		return self::none( 'AMOUNT_OVER_AUTH', '0', '這次沒有送出退款：退款金額大於藍新這筆交易的金額。請改小退款金額，再按一次「執行退款」。' );
 	}
 
 	/**
-	 * @return array{route:string,reason:string,close_status:string,message:string}
+	 * @return array{route:string,reason:string,close_status:string,message:string,code:string,shown:string}
 	 */
 	private static function none( string $reason, string $close_status, string $message ): array {
 		return [
@@ -109,6 +115,8 @@ final class YSNewebpayCreditRefundRouter {
 			'reason'       => $reason,
 			'close_status' => $close_status,
 			'message'      => $message,
+			'code'         => '',
+			'shown'        => '',
 		];
 	}
 
@@ -138,29 +146,11 @@ final class YSNewebpayCreditRefundRouter {
 		return is_scalar( $value ) ? trim( (string) $value ) : '';
 	}
 
-	/**
-	 * 查詢失敗時附在訊息裡的短說明；只放藍新回的 Status／Message，不放回應原文。
-	 *
-	 * @param array<string,mixed> $query
-	 */
-	private static function query_failure_detail( array $query ): string {
-		if ( ! empty( $query['indeterminate'] ) ) {
-			return '（連線失敗或藍新沒有正常回覆）';
-		}
-
-		$data    = is_array( $query['data'] ?? null ) ? $query['data'] : [];
-		$status  = is_scalar( $data['Status'] ?? null ) ? (string) $data['Status'] : '';
-		$message = is_scalar( $query['message'] ?? null ) ? (string) $query['message'] : '';
-		$text    = trim( (string) preg_replace( '/[\x00-\x1F\x7F]+/u', ' ', trim( $status . ' ' . $message ) ) );
-
-		return '' === $text ? '' : '（' . mb_substr( $text, 0, 80 ) . '）';
-	}
-
 	private static function display_token( string $value ): string {
 		if ( '' === $value ) {
-			return '空白';
+			return '藍新沒有寫狀態';
 		}
 
-		return 1 === preg_match( '/^[0-9A-Za-z_-]{1,16}$/D', $value ) ? $value : '格式不對';
+		return 1 === preg_match( '/^[0-9A-Za-z_-]{1,16}$/D', $value ) ? '狀態 ' . $value : '狀態的格式不對';
 	}
 }

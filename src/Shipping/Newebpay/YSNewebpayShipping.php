@@ -7,6 +7,10 @@ use YangSheep\YSCartNewebpay\Gateway\Newebpay\YSNewebpaySettings;
 
 defined( 'ABSPATH' ) || exit;
 
+if ( ! class_exists( YSNewebpayShippingLimits::class, false ) ) {
+	require_once __DIR__ . '/YSNewebpayShippingLimits.php';
+}
+
 abstract class YSNewebpayShipping implements YSShippingInterface {
 	/** 沒有存過基本運費時收的金額（元）。 */
 	private const DEFAULT_BASE_FEE = 60;
@@ -47,14 +51,13 @@ abstract class YSNewebpayShipping implements YSShippingInterface {
 			return false;
 		}
 
-		$subtotal   = $this->calculate_subtotal( $order_data['cart_items'] ?? [] );
-		$max_amount = (float) $this->get_option( 'max_amount', 20000 );
-		if ( $max_amount > 0 && $subtotal > $max_amount ) {
+		$subtotal = $this->calculate_subtotal( $order_data['cart_items'] ?? [] );
+		if ( $subtotal > YSNewebpayShippingLimits::amount( $this->get_option( 'max_amount' ) ) ) {
 			return false;
 		}
 
 		$total_weight = $this->calculate_total_weight( $order_data['cart_items'] ?? [] );
-		$max_weight   = (float) $this->get_option( 'max_weight', $this->get_default_max_weight() );
+		$max_weight   = YSNewebpayShippingLimits::weight( $this->id, $this->get_option( 'max_weight' ) );
 		if ( $max_weight > 0 && $total_weight > $max_weight ) {
 			return false;
 		}
@@ -116,13 +119,13 @@ abstract class YSNewebpayShipping implements YSShippingInterface {
 			'max_amount'     => [
 				'type'    => 'number',
 				'label'   => '最高訂單金額',
-				'default' => '20000',
-				'desc'    => '藍新超商取貨通常有最高金額限制。',
+				'default' => (string) YSNewebpayShippingLimits::MAX_AMOUNT,
+				'desc'    => '藍新的超商取貨，每筆最高 20,000 元。',
 			],
 			'max_weight'     => [
 				'type'    => 'number',
 				'label'   => '最高重量 kg',
-				'default' => (string) $this->get_default_max_weight(),
+				'default' => (string) YSNewebpayShippingLimits::weight( $this->id, '' ),
 				'desc'    => '0 表示不限制重量。',
 			],
 		];
@@ -138,10 +141,6 @@ abstract class YSNewebpayShipping implements YSShippingInterface {
 	abstract public function get_lgs_type(): string;
 
 	abstract public function get_ship_type(): string;
-
-	protected function get_default_max_weight(): float {
-		return 5.0;
-	}
 
 	public function get_trade_type(): string {
 		return '3';

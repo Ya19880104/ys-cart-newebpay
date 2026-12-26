@@ -16,7 +16,8 @@
  * @var array<string,mixed> $list_note
  * @var list<string> $store_map_notes
  * @var list<array<string,string>> $time_fields
- * @var string $time_note
+ * @var array<string,list<array<string,string>>> $limit_fields
+ * @var string $unsaved_note
  */
 
 defined( 'ABSPATH' ) || exit;
@@ -45,15 +46,15 @@ $logistics_descriptions = [
 ?>
 
 <div class="ysca-page-root">
-	<?php if ( $saved && '' === $time_note ) : ?>
+	<?php if ( $saved && '' === $unsaved_note ) : ?>
 		<div class="ys-ec-notice ys-ec-notice-success">
 			<span class="dashicons dashicons-yes-alt"></span> <?php esc_html_e( '設定已儲存。', 'ys-cart-newebpay' ); ?>
 		</div>
 	<?php endif; ?>
 
 	<?php
-	if ( '' !== $time_note ) {
-		echo '<div class="ys-ec-notice ys-ec-notice-error" role="alert"><span class="dashicons dashicons-warning"></span> ' . esc_html( $time_note ) . "</div>\n\n\t";
+	if ( '' !== $unsaved_note ) {
+		echo '<div class="ys-ec-notice ys-ec-notice-error" role="alert"><span class="dashicons dashicons-warning"></span> ' . esc_html( $unsaved_note ) . "</div>\n\n\t";
 	}
 	if ( [] !== $list_note ) {
 		echo '<div class="ys-ec-notice ys-ec-notice-warning" role="alert"><span class="dashicons dashicons-warning"></span> ' . esc_html( $list_note['text'] )
@@ -183,6 +184,7 @@ $logistics_descriptions = [
 						echo '<p class="ys-ec-notice ys-ec-notice-error" role="alert">' . esc_html( $note ) . '</p>';
 					}
 					?><p class="description"><?php esc_html_e( '運費、免運門檻與排序請到 YS CART 物流設定管理。免運門檻以折扣前商品小計計算。', 'ys-cart-newebpay' ); ?> <a href="<?php echo esc_url( admin_url( 'admin.php?page=ys-ec-shipping' ) ); ?>"><?php esc_html_e( '前往物流設定', 'ys-cart-newebpay' ); ?></a></p>
+					<p class="description"><?php esc_html_e( '商品小計或總重量超過上限，結帳頁就不會出現那一種超商取貨。重量填 0 是不限制。訂閱每一期扣款前也照這個上限，超過時那一期不會扣款。', 'ys-cart-newebpay' ); ?></p>
 
 					<?php foreach ( (array) ( $settings['logistics'] ?? [] ) as $method_id => $method ) : ?>
 						<div class="ys-ec-form-group ysca-field ysca-card--soft ysca-card--inset">
@@ -194,6 +196,15 @@ $logistics_descriptions = [
 								<strong><?php echo esc_html( (string) ( $method['label'] ?? $method_id ) ); ?></strong>
 							</label>
 							<p class="description"><?php echo esc_html( $logistics_descriptions[ (string) $method_id ] ?? '使用藍新物流 API 建立超商取貨配送。' ); ?></p>
+							<?php foreach ( $limit_fields[ $method_id ] ?? [] as $limit ) : ?>
+								<p>
+									<label for="<?php echo esc_attr( $limit['name'] ); ?>"><?php echo esc_html( $limit['label'] . '（' . $limit['unit'] . '）' ); ?></label>
+									<input class="ysca-input ysca-field--md" type="number" id="<?php echo esc_attr( $limit['name'] ); ?>" name="<?php echo esc_attr( $limit['name'] ); ?>" value="<?php echo esc_attr( $limit['value'] ); ?>" min="<?php echo esc_attr( $limit['min'] ); ?>" max="<?php echo esc_attr( $limit['max'] ); ?>" step="<?php echo esc_attr( $limit['step'] ); ?>" aria-label="<?php echo esc_attr( $limit['aria'] ); ?>">
+								</p>
+								<?php if ( '' !== $limit['error'] ) : ?>
+									<p class="ys-ec-notice ys-ec-notice-error" role="alert"><?php echo esc_html( $limit['error'] ); ?></p>
+								<?php endif; ?>
+							<?php endforeach; ?>
 						</div>
 					<?php endforeach; ?>
 				</div>

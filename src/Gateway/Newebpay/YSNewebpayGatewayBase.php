@@ -438,21 +438,14 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 			];
 		}
 
+		$refund_request_id = (string) ( $context['refund_request_id'] ?? '' );
 		if ( ! in_array( $this->method_key, [ 'credit', 'inst', 'linepay', 'applepay' ], true ) ) {
-			return [
-				'success' => false,
-				'outcome' => 'rejected_terminal',
-				'message' => '此藍新付款方式不支援線上退款。',
-			];
+			return YSNewebpayRefundRefusal::result( $order_id, $refund_request_id, '這種付款方式藍新不能線上退款，這次沒有退款。請用匯款等方式退給顧客。' );
 		}
 
 		$refund_amount = (int) round( $amount );
 		if ( $refund_amount <= 0 ) {
-			return [
-				'success' => false,
-				'outcome' => 'rejected_terminal',
-				'message' => '退款金額無效。',
-			];
+			return YSNewebpayRefundRefusal::result( $order_id, $refund_request_id, '退款金額要是 1 元以上，這次沒有退款。請改好退款金額，再按一次「執行退款」。' );
 		}
 
 		$payment_detail = json_decode( (string) ( $order->payment_detail ?? '{}' ), true );
@@ -464,15 +457,10 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 		$merchant_order_no = YSNewebpayPaymentAttempt::current_number( $order_id, $order, $payment_detail );
 
 		if ( '' === $merchant_order_no ) {
-			return [
-				'success' => false,
-				'outcome' => 'rejected_terminal',
-				'message' => '缺少藍新商店訂單編號。',
-			];
+			return YSNewebpayRefundRefusal::result( $order_id, $refund_request_id, '這次沒有送出退款：這張訂單目前的付款沒有藍新的商店訂單編號。' . YSNewebpayRefundRefusal::AT_NEWEBPAY );
 		}
 
-		$refund_request_id = (string) ( $context['refund_request_id'] ?? '' );
-		$signature_input   = '' !== $refund_request_id
+		$signature_input = '' !== $refund_request_id
 			? $order_id . '_request_' . $refund_request_id
 			: $order_id . '_legacy_' . $refund_amount . '_' . $reason;
 		$signature = md5( $signature_input );
@@ -492,13 +480,9 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 		// 3（請款完成）→ 照舊送退款。排在冪等檢查之後：同一請求已成功或結果未明時照舊直接回覆或凍結，不再查詢。
 		$credit_route = YSNewebpayCreditRefundRouter::ROUTE_REFUND;
 		if ( $this->refunds_as_credit_card() ) {
-			// 設定不完整時查詢一定失敗，「稍後再試」沒用，直接說要補設定。
+			// 設定不完整時查詢一定失敗，直接說要補設定。
 			if ( ! $this->get_client()->is_configured() ) {
-				return [
-					'success' => false,
-					'outcome' => 'rejected_terminal',
-					'message' => '這次沒有送出退款：藍新金流設定不完整（商店代號、HashKey、HashIV 有缺）。請先到藍新設定頁補齊，再重新退款。',
-				];
+				return YSNewebpayRefundRefusal::result( $order_id, $signature, '這次沒有送出退款：藍新金流設定不完整（商店代號、HashKey、HashIV 有缺）。請先到藍新設定頁補齊，再按一次「執行退款」。' );
 			}
 			$decision    = YSNewebpayCreditRefundRouter::decide(
 				$this->get_client()->query_trade(
@@ -519,11 +503,7 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 			];
 			if ( YSNewebpayCreditRefundRouter::ROUTE_NONE === $decision['route'] ) {
 				YSLogger::warning( 'newebpay', '信用卡退款沒有送出（請款狀態不允許，或查不到請款狀態）', $log_context );
-				return [
-					'success' => false,
-					'outcome' => 'rejected_terminal',
-					'message' => $decision['message'],
-				];
+				return YSNewebpayRefundRefusal::result( $order_id, $signature, $decision['message'], $decision['code'], $decision['shown'] );
 			}
 			YSLogger::info( 'newebpay', '信用卡退款分流', $log_context );
 			$credit_route = $decision['route'];
@@ -562,11 +542,7 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 			// 查詢前算出的號碼在重讀後已不是目前嘗試時，查詢結果屬於舊號碼，退款與取消授權都不送。
 			if ( YSNewebpayPaymentAttempt::current_number( $order_id, $order, $payment_detail ) !== $merchant_order_no ) {
 				YSLogger::warning( 'newebpay', '信用卡退款沒有送出（查詢期間付款嘗試已更換）', $log_context );
-				return [
-					'success' => false,
-					'outcome' => 'rejected_terminal',
-					'message' => '這次沒有送出退款：查詢藍新期間，這張訂單的付款嘗試已經更換（顧客重新付款）。請重新整理訂單、確認目前的付款後再退款。',
-				];
+				return YSNewebpayRefundRefusal::result( $order_id, $signature, '這次沒有送出退款：查詢藍新期間，這張訂單的付款嘗試已經更換（顧客重新付款）。請重新整理訂單，看過目前的付款，再按一次「執行退款」。' );
 			}
 		}
 
@@ -595,13 +571,9 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 				'order_id'          => $order_id,
 				'refund_request_id' => $refund_request_id,
 			] );
-			return [
-				'success' => false,
-				'outcome' => 'rejected_terminal',
-				'message' => YSNewebpayCreditRefundRouter::ROUTE_CANCEL_AUTH === $credit_route
-					? '退款請求無法持久化（冪等防線寫入失敗），已中止；未送出藍新取消授權請求，請重試。'
-					: '退款請求無法持久化（冪等防線寫入失敗），已中止；未送出藍新退款請求，請重試。',
-			];
+			return YSNewebpayRefundRefusal::result( $order_id, $signature, '這次的退款紀錄沒有存進網站，所以'
+				. ( YSNewebpayCreditRefundRouter::ROUTE_CANCEL_AUTH === $credit_route ? '未送出藍新取消授權請求' : '未送出藍新退款請求' )
+				. '，款項沒有動。請再按一次「執行退款」；還是一樣，請把系統日誌交給網站管理人員。' );
 		}
 
 		$is_cancel_auth = YSNewebpayCreditRefundRouter::ROUTE_CANCEL_AUTH === $credit_route;
@@ -710,31 +682,9 @@ abstract class YSNewebpayGatewayBase implements YSGatewayInterface {
 			YSLogger::error( 'newebpay', 'CRITICAL: 退款拒絕結果落盤失敗（entry 停留 submitting，同請求將凍結）', $critical_context );
 		}
 
-		if ( YSNewebpayClient::CAPTURE_IN_PROGRESS === strtoupper( (string) ( $result['data']['Status'] ?? '' ) ) ) {
-			// 查詢之後、送出之前開始請款：和查詢就看到請款中時同一句，告訴店家等一下再退。藍新原文在日誌。
-			return [
-				'success' => false,
-				'outcome' => 'rejected_terminal',
-				'message' => YSNewebpayCreditRefundRouter::CAPTURE_PENDING_MESSAGE,
-			];
-		}
+		$refusal = YSNewebpayRefundRefusal::from_answer( $credit_route, $result );
 
-		if ( $is_cancel_auth ) {
-			// 藍新原文自帶的句尾標點先拿掉，避免「。。」。
-			$provider_message = trim( (string) preg_replace( '/[。．.！!？?\s]+$/u', '', trim( (string) ( $result['message'] ?? '' ) ) ) );
-			return [
-				'success' => false,
-				'outcome' => 'rejected_terminal',
-				'message' => ( '' === $provider_message ? '藍新拒絕取消授權。' : '藍新拒絕取消授權：' . $provider_message . '。' )
-					. '這次沒有退款；請到藍新後台確認這筆交易狀態後再試。',
-			];
-		}
-
-		return [
-			'success' => false,
-			'outcome' => 'rejected_terminal',
-			'message' => (string) ( $result['message'] ?? '藍新退款失敗。' ),
-		];
+		return YSNewebpayRefundRefusal::result( $order_id, $signature, $refusal['sentence'], $refusal['code'], $refusal['shown'] );
 	}
 
 	/**

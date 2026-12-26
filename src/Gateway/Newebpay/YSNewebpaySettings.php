@@ -12,22 +12,33 @@ use YangSheep\Ecommerce\Services\Payment\YSPaymentMethodSwitch;
 use YangSheep\Ecommerce\Core\Provider\YSProviderFirstEnable;
 use YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState;
 use YangSheep\Ecommerce\Services\Checkout\YSCheckoutAllowlistMerge;
+use YangSheep\Ecommerce\Admin\Ui\YSAdminUi;
 use YangSheep\Ecommerce\Utils\YSCrypto;
 use YangSheep\Ecommerce\Utils\YSLogger;
 use YangSheep\Ecommerce\YSEcommerce;
 use YangSheep\YSCartNewebpay\Plugin;
+use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayShippingLimits;
 use YangSheep\YSCartNewebpay\Shipping\Newebpay\YSNewebpayStoreMapCheck;
 
 defined( 'ABSPATH' ) || exit;
 
+if ( ! class_exists( YSNewebpayShippingLimits::class, false ) ) {
+	require_once dirname( __DIR__, 2 ) . '/Shipping/Newebpay/YSNewebpayShippingLimits.php';
+}
+
 final class YSNewebpaySettings {
 	private const NONCE_ACTION = 'ys_ec_newebpay_save_settings';
+
+	/** 新版後台設定表單的 id。 */
+	public const FORM_ID = 'ys-newebpay-settings-form';
 	/** API 分頁關閉藍新並存檔後，導到 YS CART 供應商管理頁時帶的參數（見 handle_save()、render_disabled_notice()）。 */
 	private const DISABLED_NOTICE_ARG = 'ys_ec_newebpay_disabled';
 	/** 打開的付款方式沒有加進結帳顯示清單時，存檔後網址帶的參數（見 handle_save()、checkout_list_note()）。 */
 	private const LIST_FAILED_ARG     = 'ys_newebpay_list_failed';
-	/** 「金流方式」分頁哪幾格期限沒有存，存檔後網址帶的參數（見 save_time_limits()、time_errors()）。 */
+	/** 「金流方式」分頁哪幾格期限沒有存，存檔後網址帶的參數（見 save_time_limits()）。 */
 	private const TIME_ERRORS_ARG     = 'ys_newebpay_time_errors';
+	/** 「物流方式」分頁哪幾格上限沒有存，存檔後網址帶的參數（見 YSNewebpayShippingLimits::save()）。 */
+	private const LIMIT_ERRORS_ARG    = 'ys_newebpay_limit_errors';
 	private const PROVIDERS_PAGE      = 'ys-ec-providers';
 	public const PAYMENT_SNAPSHOT_FIELD  = 'ys_ec_newebpay_payment_snapshot';
 	public const SHIPPING_SNAPSHOT_FIELD = 'ys_ec_newebpay_shipping_snapshot';
@@ -370,6 +381,7 @@ final class YSNewebpaySettings {
 		$saved = true;
 		$list_failed = null;
 		$time_errors = null;
+		$limit_errors = null;
 
 		switch ( $tab ) {
 			case 'api':
@@ -413,6 +425,7 @@ final class YSNewebpaySettings {
 			case 'shipping':
 				$method_ids = array_keys( self::LOGISTICS_METHODS );
 				$saved = self::save_tab_methods( 'shipping', array_combine( $method_ids, $method_ids ) );
+				$limit_errors = $saved ? YSNewebpayShippingLimits::save( $method_ids ) : [];
 				break;
 
 			case 'installment':
@@ -445,6 +458,9 @@ final class YSNewebpaySettings {
 		}
 		if ( null !== $time_errors ) {
 			$args[ self::TIME_ERRORS_ARG ] = [] !== $time_errors ? implode( ',', $time_errors ) : false;
+		}
+		if ( null !== $limit_errors ) {
+			$args[ self::LIMIT_ERRORS_ARG ] = [] !== $limit_errors ? implode( ',', $limit_errors ) : false;
 		}
 		if ( 'api' === $tab && $saved && ! isset( $_POST[ self::SETTING_KEYS['enabled'] ] ) && self::has_provider_lifecycle() ) {
 			// 這次存檔關閉（或維持關閉）藍新：有供應商生命週期的 YS CART 只為啟用中的供應商註冊設定頁
@@ -486,6 +502,9 @@ final class YSNewebpaySettings {
 		// （樣板送出）；失敗是浮出通知加上表單卡片最上面一行紅字（$save_failure，樣板印）。浮出通知送出後由核心從網址拿掉
 		// 存檔參數，重新整理不會再跳。核心沒有這兩個方法、或是舊版後台時，照舊畫帶框提示。
 		$save_feedback       = $rebuilt && method_exists( YSAdminNoticePartial::class, 'feedback' ) && method_exists( YSAdminNoticePartial::class, 'line' );
+		// YS CART 3.0.7 起，欄名在左、欄位在右的頁面往下捲時頁首跟著（手機固定在最下面）：「儲存設定」放頁首，改了還沒存時旁邊寫「尚未儲存」。
+		// 更早的頁首會捲走，照舊放在表單最下面。
+		$head_save           = $rebuilt && is_callable( [ YSAdminUi::class, 'supports' ] ) && YSAdminUi::supports( 'layout.field_rows' );
 		$save_failure        = '';
 		$notify_url          = YSNewebpayCallbackControllerProxy::notify_url();
 		$return_url          = YSNewebpayCallbackControllerProxy::return_url();
@@ -493,15 +512,17 @@ final class YSNewebpaySettings {
 		$shipping_notify_url = rest_url( 'ys-ecommerce/v1/newebpay/shipping-notify' );
 		// 這次打開的付款方式沒有加進結帳顯示清單時的一行提示，樣板印在分頁最上面；沒有時是空陣列。
 		$list_note           = $saved ? self::checkout_list_note( $tab ) : [];
-		// 「金流方式」分頁的期限欄位；上一次存檔有哪幾格沒有存時，樣板寫 $time_note，那幾格下面各寫一行原因。
-		$time_errors         = $saved && 'payment' === $tab ? self::time_errors() : [];
+		// 「金流方式」分頁的期限、「物流方式」分頁的上限；上一次存檔有哪幾格沒有存時，樣板寫 $unsaved_note，那幾格下面各寫一行原因。
+		$time_errors         = $saved && 'payment' === $tab ? array_values( array_intersect( array_keys( self::TIME_LIMITS ), self::listed_errors( self::TIME_ERRORS_ARG ) ) ) : [];
 		$time_fields         = 'payment' === $tab ? self::time_fields( $settings, $time_errors ) : [];
-		$time_note           = [] !== $time_errors ? __( '其他設定已儲存。寫著紅字的那幾格沒有儲存，請改好再按一次「儲存設定」。', 'ys-cart-newebpay' ) : '';
+		$limit_fields        = 'shipping' === $tab ? YSNewebpayShippingLimits::fields( self::LOGISTICS_METHODS, $saved ? self::listed_errors( self::LIMIT_ERRORS_ARG ) : [] ) : [];
+		$limit_errors        = array_filter( array_column( array_merge( ...array_values( $limit_fields ) ), 'error' ) );
+		$unsaved_note        = [] !== $time_errors || [] !== $limit_errors ? __( '其他設定已儲存。寫著紅字的那幾格沒有儲存，請改好再按一次「儲存設定」。', 'ys-cart-newebpay' ) : '';
 		// 顧客開不了門市地圖時留下的原因，樣板印在「物流方式」分頁最上面。
 		$store_map_notes     = 'shipping' === $tab ? YSNewebpayStoreMapCheck::store_notes() : [];
 
 		if ( class_exists( YSAdminApp::class ) ) {
-			YSAdminApp::open( '藍新 NewebPay 設定', '金物流 / 藍新' );
+			YSAdminApp::open( '藍新 NewebPay 設定', '金物流 / 藍新', [], '', $head_save ? [ 'save' => [ 'form' => self::FORM_ID, 'label' => __( '儲存設定', 'ys-cart-newebpay' ), 'unsaved' => true ] ] : [] );
 		}
 
 		if ( $save_failed ) {
@@ -596,11 +617,9 @@ final class YSNewebpaySettings {
 		return $errors;
 	}
 
-	/** @return list<string> 上一次存檔沒有存的別名。 */
-	private static function time_errors(): array {
-		$listed = isset( $_GET[ self::TIME_ERRORS_ARG ] ) && is_string( $_GET[ self::TIME_ERRORS_ARG ] ) ? explode( ',', sanitize_text_field( wp_unslash( $_GET[ self::TIME_ERRORS_ARG ] ) ) ) : [];
-
-		return array_values( array_intersect( array_keys( self::TIME_LIMITS ), $listed ) );
+	/** @return list<string> 上一次存檔沒有存的欄位，照網址原樣；用的地方自己核對是不是真的有那一格。 */
+	private static function listed_errors( string $arg ): array {
+		return isset( $_GET[ $arg ] ) && is_string( $_GET[ $arg ] ) ? explode( ',', sanitize_text_field( wp_unslash( $_GET[ $arg ] ) ) ) : [];
 	}
 
 	/**

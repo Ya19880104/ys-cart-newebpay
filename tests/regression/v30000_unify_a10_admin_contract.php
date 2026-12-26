@@ -85,7 +85,8 @@ function a10_env_project( array $controls ): array {
 
 $source = file_get_contents( $root . '/' . $fixture['source'] );
 $template = file_get_contents( $root . '/' . $fixture['kh_template'] );
-a10_check( 'Khamba template uses only Partial emitters; zero handwritten HTML and ysca classes', ! preg_match( '/<[A-Za-z!\/]|ysca-/', $template ) );
+// data-ysca-dirty-guard 是交給 Form 元件的表單標記（YS CART 3.0.7 起按 Enter 不送出），不是樣式 class。
+a10_check( 'Khamba template uses only Partial emitters; zero handwritten HTML and ysca classes', ! preg_match( '/<[A-Za-z!\/]|ysca-/', str_replace( "'data-ysca-dirty-guard'", '', $template ) ) );
 a10_check( 'Markup selection detects the method and asks the request predicate', str_contains( $source, "method_exists( YSAdminAssets::class, 'is_rebuilt_request' ) && YSAdminAssets::is_rebuilt_request()" ) );
 a10_check( 'No addon JS or CSS is introduced for presentation', ! str_contains( $template, '<script' ) && ! str_contains( $template, '<style' ) );
 foreach ( $fixture['cases'] as $case ) {
@@ -105,6 +106,7 @@ foreach ( $fixture['cases'] as $case ) {
 	a10_check( $label . ' Khamba fields preserve id/name/type/value/placeholder/required and constraints', $kh_controls === a10_controls( $legacy['html'], true ) );
 	a10_check( $label . ' Khamba environment is two radios (values 0/1, ids in order, one checked) where the legacy page has one checkbox', $env_facts );
 	a10_check( $label . ' classic POST URL, action and nonce stay intact', 1 === $x->query( '//form[@method="post" and @action="https://a10.example.test/wp-admin/admin-post.php"]' )->length && 1 === $x->query( '//input[@name="_wpnonce" and @value="fixture-' . $fixture['nonce'] . '"]' )->length );
+	a10_check( $label . ' the settings form is marked so that only its button submits it; the legacy page is not', 1 === $x->query( '//form[@method="post" and @data-ysca-dirty-guard]//input[@name="ys_ec_newebpay_tab"]' )->length && ! str_contains( $legacy['html'], 'data-ysca-dirty-guard' ) );
 	a10_check( $label . ' no ciphertext/secret value is disclosed', ! str_contains( $kh['html'], 'A10-CIPHERTEXT-' ) && 0 === $x->query( '//input[@type="password" and @value!=""]' )->length );
 	a10_check( $label . ' real core Partials produce Khamba card and zero legacy visual classes', $x->query( '//*[contains(concat(" ",normalize-space(@class)," ")," card-x ")]' )->length > 0 && 0 === $x->query( '//*[contains(concat(" ",normalize-space(@class)," ")," card-body ") or contains(concat(" ",normalize-space(@class)," ")," ysca-input ") or contains(concat(" ",normalize-space(@class)," ")," btn-primary ")]' )->length );
 	// 完整掃描每個 class；只認固定核心元件的身分掛點與重做頁樣式。
@@ -117,6 +119,10 @@ foreach ( $fixture['cases'] as $case ) {
 	// - YS CART 3.0.6 核心的開關（v3/306-admin-toggle-ux-1219）：標題與開關同一行 column-gap-3 row-gap-1、開關旁狀態字
 	//   ysca-switch-state__on／__off（外框 form-check-label 同上）。這幾個字只在 3.0.6 核心出現，3.0.5 以前照舊不會有。
 	array_push( $allowed_classes, 'form-check-label', 'column-gap-4', 'row-gap-2', 'ysca-radio-note', 'column-gap-3', 'row-gap-1', 'ysca-switch-state__on', 'ysca-switch-state__off' );
+	// 2026-12-26 具名加字（1.1.6）：
+	// - 欄位帶單位（NT$、公斤）：input-group、input-group-text、ysca-field-unit；區塊之間的距離 ysca-stack-section、gap-4（3.0.2 起都有）。
+	// - YS CART 3.0.7 的左右兩欄排法：ysca-field-rows、ysca-field-line 一族、同一列兩格 ysca-field-twin、欄位寬度 ysca-field-w-sm／-lg（3.0.6 以前不會有）。
+	array_push( $allowed_classes, 'input-group', 'input-group-text', 'ysca-field-unit', 'ysca-stack-section', 'gap-4', 'ysca-field-rows', 'ysca-field-line', 'ysca-field-line--check', 'ysca-field-line__name', 'ysca-field-line__body', 'ysca-field-twin', 'ysca-field-w-sm', 'ysca-field-w-lg' );
 	$unknown = []; foreach ( $x->query( '//*[@class]' ) as $n ) { foreach ( preg_split( '/\s+/', trim( $n->getAttribute( 'class' ) ), -1, PREG_SPLIT_NO_EMPTY ) as $c ) { if ( ! in_array( $c, $allowed_classes, true ) ) { $unknown[] = $c; } } }
 	a10_check( $label . ' every emitted class belongs to the pinned core vocabulary' . ( [] === $unknown ? '' : ' unknown=' . implode( ',', array_unique( $unknown ) ) ), [] === $unknown );
 	$unnamed = [];

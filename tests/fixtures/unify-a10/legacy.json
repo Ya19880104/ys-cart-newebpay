@@ -41,6 +41,22 @@
             "cases_repinned": 2,
             "reason": "「金流方式」分頁最下面多四格：刷卡交易時間（秒）、ATM／超商代碼／超商條碼繳費期限（天）。拿掉這四格後與上一版釘值逐位元組相同；其餘內容不變。",
             "scope": "payment-empty、payment-configured 的 sha256、output_bytes（+1899、+1899）、output_lf（+21、+21）；其餘 13 格與 parent 不變。"
+        },
+        {
+            "date": "2026-12-26",
+            "branch": "release/1.1.6-1225",
+            "core": "b61f1749",
+            "cases_repinned": 2,
+            "reason": "「物流方式」分頁多一行說明（商品小計或總重量超過上限，結帳頁就不會出現那一種超商取貨。重量填 0 是不限制。），每一種超商取貨下面多兩格：最高金額（NT$）、最高重量（公斤）。拿掉這一行與這幾格後與上一版釘值逐位元組相同；其餘內容不變。",
+            "scope": "shipping-empty、shipping-configured 的 sha256、output_bytes（各 +4275）、output_lf（各 +41）；其餘 13 格與 parent 不變。"
+        },
+        {
+            "date": "2026-12-26",
+            "branch": "release/1.1.6-1225-fix",
+            "core": "0e00ecd9",
+            "cases_repinned": 2,
+            "reason": "上一次重封加的那一行說明後面多一句「訂閱每一期扣款前也照這個上限，超過時那一期不會扣款。」。拿掉這一句後與上一版釘值逐位元組相同；其餘內容不變。",
+            "scope": "shipping-empty、shipping-configured 的 sha256、output_bytes（各 +78）、output_lf（不變）；其餘 13 格與 parent 不變。"
         }
     ],
     "page": "ys-provider-newebpay",
@@ -160,10 +176,10 @@
                 "tab": "shipping"
             },
             "status": 200,
-            "sha256": "50402f814712e2370953f834b6724ea019c862946ab4000415077d2787b69e00",
-            "output_bytes": 5523,
+            "sha256": "5792beb9aaa84416c2126eb03df006d43ea3a2acaf727ffef09d05cf6075b41d",
+            "output_bytes": 9876,
             "output_crlf": 0,
-            "output_lf": 124
+            "output_lf": 165
         },
         {
             "id": "shipping-configured",
@@ -193,10 +209,10 @@
                 "saved": "1"
             },
             "status": 200,
-            "sha256": "6a22e448e7a76e1c60a559bd66d62e4e407b89e542f66284349b6334fd1b6c26",
-            "output_bytes": 5496,
+            "sha256": "ef1e319df164c030dfac21a923d44e862db73251e099f4372a3206ba6765a2ce",
+            "output_bytes": 9849,
             "output_crlf": 0,
-            "output_lf": 124
+            "output_lf": 165
         },
         {
             "id": "installment-empty",

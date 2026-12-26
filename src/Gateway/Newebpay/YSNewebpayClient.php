@@ -14,8 +14,6 @@ if ( ! class_exists( YSNewebpayHttp::class, false ) ) {
 final class YSNewebpayClient {
 	/** 取消授權已受理、由金融機構批次處理（手冊 NDNF-1.1.9 4.4.2，p.63）。 */
 	public const CANCEL_IN_BATCH = 'TRA20001';
-	/** 這筆交易正在請款，請款完成後才能退款（手冊 NDNF-1.1.9 第 5 章，p.81）。 */
-	public const CAPTURE_IN_PROGRESS = 'TRA10048';
 	/** 電子錢包退款的 PaymentType（手冊 NDNF-1.1.9 4.6.1，p.74）。 */
 	public const EWALLET_LINE_PAY = 'LINEPAY';
 

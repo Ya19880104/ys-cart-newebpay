@@ -11,9 +11,13 @@ namespace YangSheep\Ecommerce {
 }
 namespace YangSheep\Ecommerce\Admin {
 	final class YSAdminApp {
-		public static function open( string $title, string $crumb = '' ): void {
+		public static function open( string $title, string $crumb = '', array $actions = [], string $subtitle = '', array $options = [] ): void {
 			$kh = $GLOBALS['a10_mode'] === 'kh';
 			echo '<div id="ysca-admin" class="' . ( $kh ? 'ysca-kh' : 'a10-legacy-shell' ) . '"><h1>' . \esc_html( $title ) . '</h1>';
+			// 頁首的儲存鈕：頁面有交代要送哪張表單才畫。
+			if ( isset( $options['save'] ) ) {
+				echo '<button type="submit" form="' . \esc_attr( $options['save']['form'] ) . '">' . \esc_html( $options['save']['label'] ) . '</button>';
+			}
 		}
 		public static function close(): void { echo '</div>'; }
 	}

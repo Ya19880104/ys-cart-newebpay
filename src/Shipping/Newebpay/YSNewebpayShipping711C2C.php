@@ -10,5 +10,4 @@ final class YSNewebpayShipping711C2C extends YSNewebpayShipping {
 
 	public function get_lgs_type(): string { return 'C2C'; }
 	public function get_ship_type(): string { return '1'; }
-	protected function get_default_max_weight(): float { return 10.0; }
 }

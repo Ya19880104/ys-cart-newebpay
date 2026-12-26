@@ -2,7 +2,7 @@
 
 Standalone NewebPay provider plugin for YS CART.
 
-Current version: **1.1.5**. Bundled YS Plugin Hub Client: **2.0.12**.
+Current version: **1.1.6**. Bundled YS Plugin Hub Client: **2.0.12**.
 
 > **多站共用同一組藍新商店代號時，請為每站設定不同的金流編號前綴。**
 > 搭配 YS CART 3.0.6 起：送給藍新的商店訂單編號是「金流編號前綴＋訂單編號」，例如前綴 `A1`、訂單編號 `EC20261216001` 送出 `A1EC20261216001`；同一張訂單之後再另送付款時依序加 `S1`、`S2`。前綴在 YS CART 設定的「金流編號前綴」，限 4 碼大寫英文字母或數字，可以留空；已送出的付款仍用原編號接收通知、查詢與退款。組出來的編號超過 30 字時，這一筆改用舊格式 `YS{訂單ID}T{秒}`。
@@ -17,8 +17,10 @@ Current version: **1.1.5**. Bundled YS Plugin Hub Client: **2.0.12**.
 - ATM, CVS code, and barcode orders keep the issued account or code, bank, and deadline, shown by YS CART on the thank-you page, the member order page, and the payment mail. Barcode orders also get scannable Code 39 barcodes on both pages.
 - PayUni-style YS CART admin settings with API, payment, logistics, installment, callback, and log tabs.
 - 「金流方式」分頁可以設定 ATM、超商代碼、超商條碼的繳費期限（1～180 天，預設 3 天），以及刷卡交易時間（60～900 秒，留空就是不限制）。範圍照藍新《線上交易─幕前支付技術串接手冊》NDNF-1.1.9 第 29、30 頁。
+- 「物流方式」分頁可以設定每一種超商取貨的最高金額（1～20,000 元，預設 20,000）與最高重量（0～100 公斤，0 是不限制；預設 7-ELEVEN 10 公斤，全家、萊爾富、OK mart 5 公斤）。商品小計（折扣前，不含運費）或總重量超過時，結帳頁不列那一種，也不能用它送出訂單；訂閱每一期扣款前也照這個上限，超過時那一期不會扣款。已經成立的訂單重新付款時不再看這個上限。20,000 元是藍新的上限（同手冊的 MPG05008）；重量在藍新的手冊裡沒有規定。
 - NewebPay query API wrapper.
 - Credit-card close/refund, cancel-authorization, and e-wallet refund wrappers. Credit-card refunds query the trade's `CloseStatus` first: an uncaptured full refund is sent as a cancel-authorization, and a refund is sent only when `CloseStatus` is 3.
+- 藍新拒絕退款、或外掛還沒送出就停下來時，畫面寫出原因與下一步，同一句留在訂單紀錄。句子依藍新的回覆代碼（同手冊第 79～82 頁），由 `tests/regression/v1100_credit_refund_route_contract.php` 逐句比對。
 - NewebPay official logistics API integration:
   - Store map (`storeMap`) for 7-ELEVEN, FamilyMart, HiLife, and OK mart.
   - Shipment create, shipment number lookup, print label, query, modify, trace, and status notify handlers.
@@ -73,6 +75,8 @@ YS CART 各 tag 以 `git grep` 核對（「有」＝該 tag 的原始碼裡有�
 
 - `YSPaymentLateSuccess`（YS CART 3.0.5 起才有）：有時，信用卡、分期、LINE Pay、Apple Pay 的顧客沒付款就離開，15 分鐘後可以重新付款；藍新已收到款但沒有入帳的付款會留下 YS CART 讀得到的紀錄，不再開放重新付款，店家信由 YS CART 寄（action `ys_ec_payment_late_success_recorded`，同一筆只寄一次）。沒有時，照 1.1.2 的做法，要等訂單關閉，店家信由外掛自己寄。
 - filter `ys_ec_offline_code_payment_methods`、`ys_ec_payment_code_unpaid`：YS CART 3.0.7 起才會呼叫。外掛用前一個說明 ATM、超商代碼給的是繳費號碼（超商條碼繳費後 2～3 天才通知，不列），用後一個說明哪一筆只取了號碼、還沒有繳。更早的 YS CART 不呼叫，照舊。
+- `YSRefundHandler::logs_gateway_refusal()`：YS CART 會把金流拒絕退款的原因寫進訂單紀錄的版本才有。有而且回 true 時由 YS CART 寫，外掛不寫；沒有時由外掛寫，同一次退款只有一筆。
+- 元件能力 `layout.field_rows`（`YSAdminUi::supports()`）：YS CART 3.0.7 起才有。有時，藍新設定頁的欄名在左、欄位在右，「儲存設定」放在跟著捲動的頁首；沒有時照舊放在表單最下面。
 - 訂單頁「重選超商」：選完門市時把訂單編號一起交給訂單頁。YS CART 3.0.7 起，訂單頁會核對是不是同一張訂單並回覆；更早的版本由外掛自己先看原本那一頁還是不是同一張訂單，不是就不送。
 - filter `ys_ec_shipping_merchant_trade_no`（`YSShippingDispatchAuthority::MERCHANT_TRADE_NO_FILTER`，YS CART 3.0.2.1.6 起）：先付款、到超商只取貨的訂單，物流單送付款時的商店訂單編號（藍新《物流服務技術串接手冊》：金流訂單成立後才建立物流單；編號不同時藍新回 1107）。沒有時，這類訂單在送出前擋下，請先更新 YS CART。貨到付款的訂單，上一次沒有收到藍新的回覆時，再建立會先用上一次的編號向藍新查，已經建好就接回，沒有才用同一個編號送出；沒有這個 filter 時接不回來，藍新已經有時不建立第二張，請先更新 YS CART。請店家到藍新後台核對過的，5 分鐘內再按只會再寫一次同一句，滿 5 分鐘再按才用新的編號建立。
 - `YSProviderFirstEnable::open_unwritten()`：YS CART 3.0.6 起才有。有時，「金流設置」那一列連付款方式自己的開關一起看，關著的藍新付款方式都可以在那裡直接打開；沒有時，還在結帳清單裡（或清單沒存過）卻關著的那一列鎖住，請到藍新設定頁打開。
